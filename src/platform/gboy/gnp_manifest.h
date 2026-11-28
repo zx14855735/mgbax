@@ -72,6 +72,12 @@
  * 仅 PEEK 判据，不注入、不造假；决定 GZ10 搬真块是否可行。 */
 #define GNP_LOCAL_LP_BLOCK_IW  0x03002C54u
 #define GNP_LOCAL_LP_EW        0x02027BC8u
+/* 导航 var8004 地址纠错（frozen ELF syms_nm.txt 具名实测，APP ROM md5 67677B95 同源）：
+ * gSpecialVar_0x8004=0x020219B0（绝对，gSpecialVar 区不套 EWRAM delta）。
+ * 历史代码用 NAV_EW(0x0202199C)=0x02021C68（落 gObjectEvents 区）⇒ var8004 恒 0，
+ * 导航 ready4(需 v8==5) 永不成立、卡菜单。0x0202199C 实为 sEasyChatScreen。 */
+#define GNP_SPECIAL_VAR_8004_FROZEN 0x020219B0u   /* gSpecialVar_0x8004 绝对地址 */
+#define GNP_SPECIAL_VAR_RESULT_FROZEN 0x020219C0u /* gSpecialVar_Result 绝对地址 */
 
 /* 参考锚（解析自同一 nm/map；禁作身份锚/信任根/游戏态写目标）：
  *   gGnpTxPort=0x02029938 / gRngValue=0x0300503C / gPlayerParty=0x0202A7D0

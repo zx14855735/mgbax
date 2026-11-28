@@ -2493,7 +2493,7 @@ uint32_t mgbaMobileBusGameNavKeys(struct BusGameNavState* st, struct GBA* g) {
 	{
 		/* 只有 4 核都确认了「多人模式」(var8004=5, gLinkType=MOBILE_LINKTYPE_MULTI) 之后才
 		 * 开始走位。菜单/握手阶段继续按 A。 */
-		int v8 = (int) GBAView16(g->cpu, NAV_EW(0x0202199Cu));
+		int v8 = (int) GBAView16(g->cpu, GNP_SPECIAL_VAR_8004_FROZEN);
 		int lt = (int) GBAView16(g->cpu, NAV_EW(0x02027BB2u));
 		int fpc = (int) GBAView8(g->cpu, NAV_IW(0x03004A39u));
 		int lst = (int) GBAView8(g->cpu, NAV_IW(0x03002AF5u));   /* gLink.state */
@@ -2523,7 +2523,7 @@ uint32_t mgbaMobileBusGameNavKeys(struct BusGameNavState* st, struct GBA* g) {
 		 * 做了同源修正，4P 分支漏改。改用与 ready2 同源的 gLink.state/playerCount
 		 * （握手那一刻就有效，link.c:2288），并用 EWRAM 的 gSpecialVar_Result
 		 * （0x020219AC，永不平移）兜底。fpc 只留作日志。 */
-		int linkResult = (int) GBAView16(g->cpu, NAV_EW(0x020219ACu));
+		int linkResult = (int) GBAView16(g->cpu, GNP_SPECIAL_VAR_RESULT_FROZEN);
 		bool ready4 = (multi4 && ((lst >= 4 && lpc >= 4) || linkResult == 1));
 		bool ready2 = (!multi4 && lst >= 4 && lpc == 2);
 		if (!ready4 && !ready2) {
@@ -2631,7 +2631,7 @@ busgame_tail:
 			int _s1 = (int) GBAView8(g->cpu, NAV_EW(0x02032B01u));
 			int _slot = (int8_t) GBAView8(g->cpu, NAV_EW(0x02032AC1u));
 			int _lt = (int) GBAView16(g->cpu, NAV_EW(0x02027BB2u));
-			int _v8 = (int) GBAView16(g->cpu, NAV_EW(0x0202199Cu));
+			int _v8 = (int) GBAView16(g->cpu, GNP_SPECIAL_VAR_8004_FROZEN);
 			int _fpc = (int) GBAView8(g->cpu, NAV_IW(0x03004A39u));
 			int _lst = (int) GBAView8(g->cpu, NAV_IW(0x03002AF5u));
 			int _lpc = (int) GBAView8(g->cpu, NAV_IW(0x03002AF7u));
@@ -2707,7 +2707,7 @@ static uint32_t busGameKeys(struct MgbaMobile* emu) {
 		            f, st.idx,
 		            (int) GBAView8(g->cpu, NAV_IW(0x03004A39u)),
 		            (int) GBAView8(g->cpu, NAV_EW(0x02021A00u)),
-		            (int) GBAView16(g->cpu, NAV_EW(0x0202199Cu)),
+		            (int) GBAView16(g->cpu, GNP_SPECIAL_VAR_8004_FROZEN),
 		            (unsigned) GBAView16(g->cpu, NAV_EW(0x02027BB2u)),
 		            px, py, st.menuMax, cb2,
 		            mgbaMobileBusGameInBattle(g) ? " BATTLE=YES" : "");
@@ -2742,7 +2742,7 @@ void mgbaMobileMirrorDiag(struct MgbaMobile* emu, int idx, int slot) {
 	int isMaster = (int) GBAView8(g->cpu, NAV_IW(0x03002AF4u));
 	uint32_t st = (uint32_t) GBAView16(g->cpu, NAV_IW(0x03002A9Cu))
 	              | ((uint32_t) GBAView16(g->cpu, NAV_IW(0x03002A9Eu)) << 16);
-	int res = (int) GBAView16(g->cpu, NAV_EW(0x020219ACu));
+	int res = (int) GBAView16(g->cpu, GNP_SPECIAL_VAR_RESULT_FROZEN);
 	uint32_t cb = (uint32_t) GBAView16(g->cpu, NAV_IW(0x03002AD4u))
 	              | ((uint32_t) GBAView16(g->cpu, NAV_IW(0x03002AD6u)) << 16);
 	uint32_t sb1 = GBAView32(g->cpu, NAV_IW(0x03004964u));
@@ -4306,7 +4306,7 @@ static void finishMultiTransfer(struct MgbaMobile* emu, uint16_t data[4], uint32
 		 * 远端玩家标志、块接收状态、收发命令索引都在内存里，一次打全，
 		 * 就能区分「命令没到」和「到了但校验不过」。 */
 		MOBILE_LOGI("GLINK res=%u rem=%u cmdguard=%u bad=%u qf=%u lid=%u pc=%u sc=%u rc=%u brs=%04X st=%04X",
-		            (unsigned) GBAView16(gba->cpu, NAV_EW(0x020219ACu)),
+		            (unsigned) GBAView16(gba->cpu, GNP_SPECIAL_VAR_RESULT_FROZEN),
 		            (unsigned) GBAView8(gba->cpu, NAV_IW(0x03002AC1u)),
 		            (unsigned) emu->sioCmdGuardRounds,
 		            (unsigned) GBAView8(gba->cpu, NAV_IW(0x03002B05u)),
@@ -8707,7 +8707,7 @@ static bool mobileRunFramesLocked(struct MgbaMobile* emu, int count) {
 				 * （0x16=LINK_KEY_CODE_UNK_2 正在广播）、fplc/lid=参战人数/本地 id。
 				 * 判定柜台「请稍候」是否卡在 AreAllPlayersInTradingState(UNK_2)。 */
 				MOBILE_LOGI("TPEEK trd=%02X/%02X/%02X/%02X hk=%04X fplc=%d lid=%d res=%d "
-				            "rrp=%d b0=%d/%d/%d lcb=%04X bm=%d cb2=%08X st=%08X",
+				            "rrp=%d b0=%d/%d/%d va=%04X vb=%04X lcb=%04X bm=%d cb2=%08X st=%08X",
 				            (unsigned) GBAView8(g->cpu, GNP_TRADING_STATES_EW + 0u),
 				            (unsigned) GBAView8(g->cpu, GNP_TRADING_STATES_EW + 1u),
 				            (unsigned) GBAView8(g->cpu, GNP_TRADING_STATES_EW + 2u),
@@ -8720,6 +8720,9 @@ static bool mobileRunFramesLocked(struct MgbaMobile* emu, int count) {
 				            (int) GBAView16(g->cpu, GNP_BLOCK_RECV_EW + 0u),
 				            (int) GBAView16(g->cpu, GNP_BLOCK_RECV_EW + 2u),
 				            (int) GBAView8(g->cpu, GNP_BLOCK_RECV_EW + 8u),
+				            /* var8004 地址对照: va=导航现用 NAV_EW(0x0202199C); vb=真 gSpecialVar_0x8004 绝对 0x020219B0 */
+				            (unsigned) GBAView16(g->cpu, NAV_EW(0x0202199Cu)),
+				            (unsigned) GBAView16(g->cpu, 0x020219B0u),
 				            (unsigned) GBAView16(g->cpu, GNP_LINK_CALLBACK_IW),
 				            (int) ((stNow & GNP_LINK_STAT_MASTER) ? 1 : 0),
 				            (uint32_t) GBAView32(g->cpu, NAV_CB2_PTR),
