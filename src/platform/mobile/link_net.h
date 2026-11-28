@@ -82,6 +82,23 @@ bool netLinkTakePeerWordCmd(struct NetLink* link, uint16_t want, int timeoutMs, 
  * 这样启动阶段堆积的旧推送不会把从机拖慢一格。
  * cyclesOut 语义与 netLinkTakePeerWord 相同。 */
 bool netLinkTakePeerWordAny(struct NetLink* link, uint16_t minIndex, int timeoutMs, uint32_t* value, uint16_t* indexOut, uint32_t* cyclesOut);
+
+/* 候选 A 修正版（MGBAX_CMD_FRAME_XCHG 门，默认关）：把一个 gen8 命令帧的
+ * 全部 9 个字（1 checksum + 8 data）聚合成一次网络交换，替代逐字 9 次往返。
+ * 帧内容必须逐字来自对端真 gSendCmd（link.c:84），禁止本端合成/造 party。
+ * word[0]=checksum（sc==0 比对拍）、word[1..8]=data[0..7]（存字拍）。 */
+#define MGBAX_FRAME_WORDS 8u   /* = CMD_LENGTH, link.h:6 */
+struct NetCmdFrame {
+	uint16_t word[MGBAX_FRAME_WORDS + 1]; /* [0]=checksum, [1..8]=data[0..7] */
+	uint16_t frameNo;                     /* 帧序号；每个发送方向的独立帧计数，从 1 起逐帧 +1；接收方向按本地 rxSeq+1 精确匹配 */
+	uint32_t cycles0;                     /* 发送方帧起轮模拟时钟戳 */
+	uint32_t crc32;                       /* 帧级 CRC32，仅检测，失败 fail-closed */
+	uint16_t srcTag;                      /* provenance，禁模板/常量/缓存 */
+};
+bool netLinkPushFrame(struct NetLink* link, uint16_t mode, const struct NetCmdFrame* frame); /* 返回发送成功与否，供调用侧精确推进帧序号 */
+bool netLinkTakePeerFrame(struct NetLink* link, uint16_t want, int timeoutMs, struct NetCmdFrame* out, uint16_t* indexOut);
+void netLinkFrameQueueReset(struct NetLink* link); /* 会话重置清 frameQ/计数，零线上字节 */
+
 void netLinkPeerStats(struct NetLink* link, uint32_t* stale, uint32_t* drops);
 /* 诊断：PKT_PUSH 的发出/收到计数（任一指针可为 NULL）。
  * sent/errors = 本端 netLinkPush 实际写出/失败的包数；recv = 本端收包线程

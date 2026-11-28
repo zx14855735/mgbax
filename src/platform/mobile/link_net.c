@@ -3,11 +3,16 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "link_net.h"
 
+/* 候选A修正版：整帧交换需要 ABI 门宏 + CRC32 + offsetof。 */
+#include "platform/gboy/gnp_manifest.h"
+#include "platform/gboy/gboy_netparty_abi.h"
+#include <stddef.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <mgba-util/crc32.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -265,7 +270,10 @@ enum {
 	PKT_PONG = 7,
 	/* 总线（3/4 人）专用包，固定长度、不做可变长帧。 */
 	PKT_BUS_WELCOME = 8,
-	PKT_BUS_ROUND = 9
+	PKT_BUS_ROUND = 9,
+	/* 候选A修正版：整命令帧原子交换（MGBAX_CMD_FRAME_XCHG 门，默认关）。
+	 * 追加在末尾，禁改 1..9，保护在途旧 exe/app 兼容。 */
+	PKT_CMD_FRAME = 10
 };
 
 /* GBA 的 MULTI 最多 4 台。 */
@@ -333,6 +341,21 @@ struct BusPacket {
 	uint32_t stamp;     /* PING 用：发送时刻（µs） */
 };
 
+/* 候选A修正版：整命令帧定长包（独立于 Packet/BusPacket，勿改 BusPacket.word[4]
+ * 的容量——那会破坏总线 sizeof 分帧契约）。帧内容=对端真 gSendCmd 的 9 字，
+ * 逐字来自真游戏，禁本端合成。 */
+struct FramePacket {
+	uint32_t magic;
+	uint16_t type;      /* PKT_CMD_FRAME */
+	uint16_t seq;       /* frameNo */
+	uint16_t mode;
+	uint16_t player;
+	uint16_t word[MGBAX_FRAME_WORDS + 1]; /* [0]=checksum, [1..8]=data[0..7] */
+	uint16_t srcTag;
+	uint32_t crc32;
+	uint32_t cycles;
+};
+
 struct BusPeer {
 	int fd;
 	int slot;
@@ -385,6 +408,14 @@ struct NetLink {
 	int peerCount;
 	uint32_t peerStale;
 	uint32_t peerDrops;
+
+	/* 候选A修正版：整命令帧接收队列（门默认关时为空）。与 peerQ 独立，
+	 * 避免逐字路径与帧路径互相污染；按 frameNo 先来先取。 */
+	struct NetCmdFrame frameQ[8];
+	int frameHead;
+	int frameCount;
+	uint32_t frameSent;
+	uint32_t frameRecv;
 	/* 联机排查：本端**实际推出/收到**的 PKT_PUSH 记账。
 	 *
 	 * 「主机推了、从机队列却是空的」这类问题，光看 peerCount 永远分不清
@@ -465,6 +496,21 @@ struct NetLink {
 };
 
 static const uint32_t kMagic = 0x314C424Du;
+/* 候选A修正版：整帧包独立 magic（与 kMagic 20B 逐字包区分，避免定长收包错位）。
+ * 值 0x314C4246 仅作比较，不宣称任何 ASCII 助记。 */
+static const uint32_t kFrameMagic = 0x314C4246u;
+
+/* 候选A修正版门读取：MGBAX_CMD_FRAME_XCHG 默认 0（逐字路径零回归）。
+ * 编译期总门=0 时恒 false（env 无法开启，需 -D 重编）；总门=1 时读 env，
+ * env="0" 关闭、其它非空开启。三端同名同值。 */
+static bool cmdFrameXchgOn(void) {
+#if MGBAX_CMD_FRAME_XCHG
+	const char* e = getenv(MGBAX_CMD_FRAME_XCHG_ENV);
+	return (e && e[0] && e[0] != '0');
+#else
+	return false;
+#endif
+}
 
 static void setMessage(struct NetLink* link, const char* text) {
 	snprintf(link->message, sizeof(link->message), "%s", text ? text : "");
@@ -570,6 +616,54 @@ static bool sendPacket(struct NetLink* link, uint16_t type, uint16_t seq, uint16
 	return ok;
 }
 
+/* 候选A修正版：整帧包发送（40B）。锁序与 sendPacket 一致，共用 sendMu，
+ * 保证同一 fd 上 20B 逐字包与 40B 帧包写入不交错。 */
+static bool sendFramePacket(struct NetLink* link, const struct FramePacket* fp) {
+	int fd;
+	pthread_mutex_lock(&link->mu);
+	fd = link->sock;
+	pthread_mutex_unlock(&link->mu);
+	if (fd < 0) {
+		return false;
+	}
+	pthread_mutex_lock(&link->sendMu);
+	bool ok = writeAll(fd, fp, sizeof(*fp));
+	pthread_mutex_unlock(&link->sendMu);
+	return ok;
+}
+
+bool netLinkPushFrame(struct NetLink* link, uint16_t mode, const struct NetCmdFrame* frame) {
+	if (!link || !frame || !cmdFrameXchgOn() || frame->frameNo == 0) {
+		return false; /* 门=0 线上一个字节不多；frameNo==0 源头拒绝（收包 :713 会 drop，禁上线） */
+	}
+	struct FramePacket fp;
+	memset(&fp, 0, sizeof(fp));
+	fp.magic = kFrameMagic;
+	fp.type = PKT_CMD_FRAME;
+	fp.seq = frame->frameNo;
+	fp.mode = mode;
+	pthread_mutex_lock(&link->mu);
+	fp.player = (uint16_t) (link->player < 0 ? 0 : link->player);
+	pthread_mutex_unlock(&link->mu);
+	for (int j = 0; j < MGBAX_FRAME_WORDS + 1; ++j) {
+		fp.word[j] = frame->word[j];
+	}
+	fp.srcTag = frame->srcTag;
+	fp.cycles = frame->cycles0;
+	/* CRC32 覆盖 type..srcTag（偏移 sizeof(magic)..offsetof(crc32)）。
+	 * 注意：cycles 字段在 crc32 之后，不在 CRC 覆盖范围——如实记录此边界。 */
+	fp.crc32 = 0;
+	fp.crc32 = doCrc32((const char*) &fp + sizeof(fp.magic),
+	                   offsetof(struct FramePacket, crc32) - sizeof(fp.magic));
+	bool ok = sendFramePacket(link, &fp);
+	if (ok) {
+		pthread_mutex_lock(&link->mu);
+		++link->frameSent;
+		pthread_mutex_unlock(&link->mu);
+	}
+	return ok; /* 供调用侧仅在成功时推进帧序号（失败不产生空洞） */
+}
+
 static void enqueueReq(struct NetLink* link, const struct Packet* pkt) {
 	if (link->qCount == REQ_QUEUE) {
 		link->qHead = (link->qHead + 1) % REQ_QUEUE;
@@ -602,6 +696,57 @@ static void* readerMain(void* arg) {
 		if (!readAll(fd, &pkt, sizeof(pkt))) {
 			break;
 		}
+		/* 候选A修正版：整帧包分支。先按 20B 首读，命中帧 magic 再补读 20B
+		 * 凑满 40B。门=0 时不进入（kFrameMagic 落下方坏 magic 重同步，
+		 * 与今天遇脏字节行为一致，逐字路径零回归）。 */
+		if (pkt.magic == kFrameMagic && cmdFrameXchgOn()) {
+			struct FramePacket fp;
+			memcpy(&fp, &pkt, sizeof(pkt));
+			if (!readAll(fd, (char*) &fp + sizeof(pkt), sizeof(fp) - sizeof(pkt))) {
+				break;
+			}
+			/* CRC32 校验：先存收到的值再清零重算（范围同 netLinkPushFrame） */
+			uint32_t rxCrc = fp.crc32;
+			fp.crc32 = 0;
+			uint32_t calcCrc = doCrc32((const char*) &fp + sizeof(fp.magic),
+			                           offsetof(struct FramePacket, crc32) - sizeof(fp.magic));
+			if (rxCrc != calcCrc || fp.seq == 0) {
+				LINK_LOG("[NETFAIL] frame crc/seq drop rx=%08X calc=%08X seq=%u",
+				         (unsigned) rxCrc, (unsigned) calcCrc, (unsigned) fp.seq);
+				continue; /* fail-closed：不投 frameQ、不投递任何字 */
+			}
+			pthread_mutex_lock(&link->mu);
+			/* frameNo 严格 +1：对 frameQ 尾帧号，跳号/重号 drop（fail-closed） */
+			bool ordered = true;
+			if (link->frameCount > 0) {
+				struct NetCmdFrame* last = &link->frameQ[(link->frameHead + link->frameCount - 1) % 8];
+				if ((uint16_t) (fp.seq - last->frameNo) != 1) {
+					ordered = false;
+				}
+			}
+			if (!ordered) {
+				LINK_LOG("[NETFAIL] frame out-of-order seq=%u drop", (unsigned) fp.seq);
+			} else {
+				if (link->frameCount == 8) {
+					/* 队列满：丢最老，head 前进，计数不增 */
+					link->frameHead = (link->frameHead + 1) % 8;
+					link->frameCount--;
+				}
+				struct NetCmdFrame* f = &link->frameQ[(link->frameHead + link->frameCount) % 8];
+				for (int j = 0; j < MGBAX_FRAME_WORDS + 1; ++j) {
+					f->word[j] = fp.word[j];
+				}
+				f->frameNo = fp.seq;
+				f->cycles0 = fp.cycles;
+				f->crc32 = rxCrc; /* 存收到的真 CRC 作 provenance，不是校验后清零值 */
+				f->srcTag = fp.srcTag;
+				link->frameCount++;
+				++link->frameRecv;
+			}
+			pthread_cond_broadcast(&link->cv);
+			pthread_mutex_unlock(&link->mu);
+			continue;
+		}
 		if (pkt.magic != kMagic) {
 			/* 隧道上除了 20 字节联机包，还夹着服务端/对端的控制帧（实测每帧
 			 * 10 字节、以 00 00 00 06 开头）。旧实现有两个坑：
@@ -612,42 +757,63 @@ static void* readerMain(void* arg) {
 			 *      （现场 packets=0 / resync=65，gLink 停在 lstate=1）。
 			 * 改成真正的字节流重同步：保留窗口末尾 3 字节（魔数只有 4 字节，
 			 * 跨窗一定会被拼回来），再补读 17 字节重新扫描，永不因脏字节退出。 */
-			unsigned char win[sizeof(struct Packet)];
+			/* 候选A修正版：窗口扩为 40B 以容纳整帧包；winLen 记录有效字节
+			 * （首读只填 20B），扫描只扫 winLen 范围，绝不读未初始化内存。
+			 * 门=0 时线上只有 20B kMagic 包，命中后 L=20、拼包结果与改动前逐字节一致。 */
+			unsigned char win[sizeof(struct FramePacket)];
+			size_t winLen = sizeof(pkt);
 			memcpy(win, &pkt, sizeof(pkt));
 			int shift = -1;
+			size_t hitLen = 0; /* 命中 magic 对应的包长：20 或 40 */
 			bool truncated = false;
 			for (;;) {
-				for (size_t i = 0; i + sizeof(uint32_t) <= sizeof(win); ++i) {
+				for (size_t i = 0; i + sizeof(uint32_t) <= winLen; ++i) {
 					uint32_t magic;
 					memcpy(&magic, win + i, sizeof(magic));
 					if (magic == kMagic) {
 						shift = (int) i;
+						hitLen = sizeof(struct Packet);
+						break;
+					}
+					if (magic == kFrameMagic && cmdFrameXchgOn()) {
+						shift = (int) i;
+						hitLen = sizeof(struct FramePacket);
 						break;
 					}
 				}
 				if (shift >= 0) {
 					break;
 				}
-				/* 丢掉已确认无魔数的前 17 字节，保留末尾 3 字节跨窗续接 */
-				memmove(win, win + sizeof(win) - 3, 3);
+				/* 丢掉已确认无魔数的前 (winLen-3) 字节，保留末尾 3 字节跨窗续接 */
+				memmove(win, win + winLen - 3, 3);
+				winLen = 3;
 				if (!readAll(fd, win + 3, sizeof(win) - 3)) {
 					truncated = true;
 					break;
 				}
+				winLen = sizeof(win);
 				if (++resyncs == 1 || (resyncs % 5000) == 0) {
-					LINK_LOG("Link reader stray windows=%u (still scanning for MBL1)",
+					LINK_LOG("Link reader stray windows=%u (still scanning MBL1/frame)",
 					         resyncs);
 				}
 			}
 			if (truncated) {
 				break;
 			}
-			size_t have = sizeof(win) - (size_t) shift;
+			size_t have = winLen - (size_t) shift;
 			memmove(win, win + shift, have);
-			if (!readAll(fd, win + have, sizeof(win) - have)) {
+			if (!readAll(fd, win + have, hitLen - have)) {
 				break;
 			}
-			memcpy(&pkt, win, sizeof(pkt));
+			if (hitLen == sizeof(struct Packet)) {
+				memcpy(&pkt, win, sizeof(pkt));
+			} else {
+				/* 重同步命中的整帧包：原帧已在上方帧分支处理过；此处是错位后
+				 * 重新对齐的帧，按 fail-closed 丢弃（不拿错位帧顶替），下轮重来。 */
+				LINK_LOG("[NETFAIL] frame found in resync window, drop");
+				++resyncs;
+				continue;
+			}
 			++resyncs;
 			LINK_LOG("Link reader resynced after %d stray bytes", shift);
 		}
@@ -2879,6 +3045,67 @@ static bool takePeerWord(struct NetLink* link, uint16_t want, bool strict, uint1
 				link->lastPeerStamp = w.stamp;
 				ok = true;
 			}
+			break;
+		}
+		struct timespec ts;
+		deadline(&ts, 20);
+		pthread_cond_timedwait(&link->cv, &link->mu, &ts);
+	}
+	pthread_mutex_unlock(&link->mu);
+	return ok;
+}
+
+/* 候选A修正版：从 frameQ 取对端整帧，frameNo 严格匹配 want（对应 P4 步1
+ * 「frameNo 严格+1」口径）。模式与 takePeerWord 一致：锁 mu→轮询队列→cv 超时。 */
+/* 候选A修正版：会话重置清 frameQ/计数，不发任何线上字节、不改 :713/:723/:3069 判据。
+ * 跨 LINK_RESET 复用同一 NetLink 时，旧尾帧会让新会话首帧被严格 +1 判 gap 永久停线。 */
+void netLinkFrameQueueReset(struct NetLink* link) {
+	if (!link) {
+		return;
+	}
+	pthread_mutex_lock(&link->mu);
+	memset(link->frameQ, 0, sizeof(link->frameQ));
+	link->frameHead = 0;
+	link->frameCount = 0;
+	link->frameSent = 0;
+	link->frameRecv = 0;
+	pthread_mutex_unlock(&link->mu); /* 会话边界无在途消费者，故意不 broadcast */
+}
+
+bool netLinkTakePeerFrame(struct NetLink* link, uint16_t want, int timeoutMs,
+                          struct NetCmdFrame* out, uint16_t* indexOut) {
+	if (!link || !out || !cmdFrameXchgOn()) {
+		return false; /* 门关 fail-closed */
+	}
+	bool ok = false;
+	pthread_mutex_lock(&link->mu);
+	uint32_t startUs = nowUs();
+	for (;;) {
+		int take = -1;
+		for (int i = 0; i < link->frameCount; ++i) {
+			int slot = (link->frameHead + i) % 8;
+			if (link->frameQ[slot].frameNo == want) {
+				take = slot;
+				break;
+			}
+		}
+		if (take >= 0) {
+			*out = link->frameQ[take];
+			if (indexOut) {
+				*indexOut = want;
+			}
+			/* 消化 take 之前的所有帧（含它），保持 FIFO */
+			int dropN = (take - link->frameHead + 8) % 8 + 1;
+			link->frameHead = (take + 1) % 8;
+			link->frameCount -= dropN;
+			ok = true;
+			break;
+		}
+		if (timeoutMs <= 0) {
+			break;
+		}
+		/* nowUs() 是 uint32_t 微秒，32 位回绕下用无符号减法判超时（短窗安全） */
+		if ((uint32_t) (nowUs() - startUs) >= (uint32_t) timeoutMs * 1000u) {
 			break;
 		}
 		struct timespec ts;

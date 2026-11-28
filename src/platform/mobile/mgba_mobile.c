@@ -212,6 +212,7 @@ static inline uint32_t navCb2Ptr(void) {
 /* ROOTHUNT2 TRISYNC 裸 hex 收口宏（与 PC 逐字对称，禁裸字面量） */
 #define MOBILE_LINKTYPE_MULTI        0x2255u   /* LINKTYPE_MULTI (4P) */
 #define MOBILE_LINK_STAT_QUEUE_FULL  0x00004000u /* LINK_STAT_ERROR_QUEUE_FULL */
+#define MOBILE_GLINK_RECVQ_CNT_OFF   0x0FBDu   /* gLink.recvQueue.count 偏移（与 PC 同名同值） */
 #define MOBILE_GLINK_HWERR_OFF       0x10u     /* gLink.hardwareError 偏移 */
 #define MOBILE_GLINK_BADCKSUM_OFF    0x11u     /* gLink.badChecksum 偏移 */
 #define MOBILE_GLINK_QUEUEFULL_OFF   0x12u     /* gLink.queueFull 偏移 */
@@ -261,6 +262,59 @@ static inline uint32_t navCb2Ptr(void) {
  * manifest 必须先于 abi.h：abi.h 的 party provenance 用 GNP_*_PARTY_* 具名宏。 */
 #include "platform/gboy/gnp_manifest.h"
 #include "platform/gboy/gboy_netparty_abi.h"
+
+/* 候选A修正版门读取：与 link_net.c:cmdFrameXchgOn / PC sio_link.c 逐字同构
+ * （三端同名同值）。默认 0；#if 包裹下默认恒 false，env 需 -D 重编开启。 */
+static bool cmdFrameXchgOn(void) {
+#if MGBAX_CMD_FRAME_XCHG
+	{
+		const char* e = getenv(MGBAX_CMD_FRAME_XCHG_ENV);
+		if (e && e[0] && e[0] != '0') {
+			return true;
+		}
+	}
+#ifdef __ANDROID__
+	{
+		/* Android: am start 不传 env，driver setprop debug.mgbax.link.cmd_frame_xchg
+		 * 是唯一可靠通道（rhGetProp 自带 mgbax→debug 回退）。门=1 编译期下
+		 * 该 prop=1 即开，未下发=0 关。三端对称具名宏。 */
+		char v[PROP_VALUE_MAX] = {0};
+		rhGetProp("debug.mgbax.link.cmd_frame_xchg", v);
+		if (v[0] == '1') {
+			return true;
+		}
+	}
+#endif
+	return false;
+#else
+	return false;
+#endif
+}
+/* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印（默认0零回归；Android 经 debug prop）。 */
+static bool landprobeOn(void) {
+#if MGBAX_LANDPROBE_LOG
+	{
+		const char* e = getenv(MGBAX_LANDPROBE_LOG_ENV);
+		if (e && e[0] && e[0] != '0') {
+			return true;
+		}
+	}
+#ifdef __ANDROID__
+	{
+		char v[PROP_VALUE_MAX] = {0};
+		rhGetProp("debug.mgbax.link.landprobe_log", v);
+		if (v[0] == '1') {
+			return true;
+		}
+	}
+#endif
+	return false;
+#else
+	return false;
+#endif
+}
+/* 候选A修正版：接帧分支早于 gbaLinkDevices 定义(:7839)，补前置声明（签名同）。 */
+static int gbaLinkDevices(struct GBASIODriver* driver);
 
 #include "link_net.h"
 #include "link_lockstep.h"
@@ -864,6 +918,17 @@ struct MgbaMobile {
 	uint16_t sioBlockFrame[8];
 	uint8_t sioBlockFrameIdx;      /* 下一字下标 0..7；>=8 表示本帧推完 */
 	bool sioBlockFrameValid;
+	/* 候选A修正版：整帧接帧 + 9 拍伪重放的影子状态（私有 struct，不改导出头；
+	 * 与 PC sio_link.c 同名同值，三端对称）。 */
+	uint16_t sioFrameWords[9];   /* 已旋转的 beat 序：[0]=checksum,[1..8]=data[0..7] */
+	uint8_t sioFrameBeat;        /* 当前伪重放拍号 0..8 */
+	bool sioFrameActive;         /* 是否正在伪重放一帧 */
+	uint16_t sioTxFrameWords[9]; /* 发包聚合：idxW 序 [0..8]，[8]=checksum */
+	uint8_t sioTxFrameCount;     /* 已聚合字数 0..9，满 9 发一帧 */
+	/* 候选A帧号（逐帧独立计数，与 sioIndex 每拍钟解耦；首帧=1；与 PC 同名同值）。
+	 * 发端每成功发一帧 txSeq+1；收端按 rxSeq+1 精确 take 对端帧。四计数双向独立。 */
+	uint16_t sioFrameTxSeq;
+	uint16_t sioFrameRxSeq;
 	/* ROOTHUNT2 V1 相位锁：起轮捕获的 gLink.sendCmdIndex（0..8，只读不写索引）。
 	 * 自槽与 push 必须用同一个 sc 取同一个块字，否则两端 checksum 累加不一致。 */
 	uint8_t sioBlockPhase;
@@ -4247,6 +4312,34 @@ static void maybeRearmHandshake(struct MgbaMobile* emu, struct GBA* gba) {
 
 /* 四个槽位已经凑齐之后的公共收尾：耗时统计、诊断日志、写 SIOMULTI0..3、
  * 发 SIO 中断。两人直连和 3/4 人总线都汇到这里，诊断口径保持一致。 */
+/* 候选A修正版：整帧落地唯一合法写入口（与 finishMultiTransfer 平行的 static，
+ * 与 PC sio_link.c 同名同构）。体内只装配 data[4] 并调 core 唯一收口，绕开
+ * finishMultiTransfer 内 maybeRearm/RHSLVINJ/CS_FORGE 写径 → 零 GBAPatch。
+ * 帧字来自对端真 gSendCmd（link_net 帧通道搬运），本函数不写游戏态 RAM。 */
+static void emuFrameLandFrame(struct MgbaMobile* emu, const struct NetCmdFrame* frame,
+                              unsigned k, uint32_t cyclesLate) {
+	struct GBA* gba = (struct GBA*) emu->core->board;
+	int me = netLinkPlayer(emu->link);
+	uint16_t data[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+	if (me >= 0 && me < 4) {
+		/* 自槽与推给对端 own 严格同源（禁实时 SIOMLT_SEND 兜底，与既有 :4495 同口径） */
+		data[me] = mobileHandshakeHoldWord(emu,
+		    emu->sioSelfSlotValid ? emu->sioSelfSlot
+		                          : gba->memory.io[GBA_REG(SIOMLT_SEND)]);
+		data[me == 0 ? 1 : 0] = emu->sioFrameWords[k]; /* 对端真帧字（beat 序） */
+	}
+	GBASIOMultiplayerFinishTransfer(&gba->sio, data, cyclesLate);
+	/* [LANDPROBE] L2 每拍喂字证据（仅诊断门开时打印；零 GBAPatch 写径不变）。 */
+	if (landprobeOn()) {
+		MOBILE_LOGI("[LANDPROBE] side=slave L2 k=%u dataPeer=%04X sc=%u rc=%u cycles=%u",
+		            k, (unsigned) emu->sioFrameWords[k],
+		            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_SENDCMD_IX_OFF),
+		            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVCMD_IX_OFF),
+		            (unsigned) cyclesLate);
+	}
+	(void) frame; /* frame 已解进 sioFrameWords，此处仅保留签名对称性 */
+}
+
 static void finishMultiTransfer(struct MgbaMobile* emu, uint16_t data[4], uint32_t cyclesLate) {
 	struct GBA* gba = (struct GBA*) emu->core->board;
 	int me = netLinkPlayer(emu->link);
@@ -4362,6 +4455,47 @@ static void finishMultiTransfer(struct MgbaMobile* emu, uint16_t data[4], uint32
  * 是旧握手字 8FFF/B9A0 ⇒ 不 InitBlockSend ⇒ cq=0/rem=0 ⇒ 600 帧拆链。
  * 只在帧首 opcode 那一轮**一次**把 sc=1/rc=0，之后交给游戏单调自增跑完整帧。
  * 默认开，MGBAX_CMD_FRAMEALIGN=0 / mgbax.link.cmd_framealign=0 关闭。 */
+/* 候选A修正版：CMD_FRAMEALIGN 翻门通道（debug.* 优先，iOS 经 setter）。
+ * 默认开；P3-b 用 --env MGBAX_CMD_FRAMEALIGN=0 / UserDefaults false 翻到关。 */
+#define MOBILE_CMD_FRAMEALIGN_ENV  "MGBAX_CMD_FRAMEALIGN"
+#define MOBILE_CMD_FRAMEALIGN_PROP "debug.mgbax.link.cmd_framealign"
+static int s_cmdFrameAlign = -1;
+static bool mobileCmdFrameAlignOn(void) {
+	if (s_cmdFrameAlign < 0) {
+#ifdef __ANDROID__
+		char v[PROP_VALUE_MAX] = {0};
+		rhGetProp(MOBILE_CMD_FRAMEALIGN_PROP, v);              /* debug 优先（SELinux 允许） */
+		if (!v[0]) rhGetProp("mgbax.link.cmd_framealign", v);  /* 旧名回退 */
+		s_cmdFrameAlign = (v[0] == '0') ? 0 : 1;               /* 默认开 */
+#else
+		const char* v = getenv(MOBILE_CMD_FRAMEALIGN_ENV);
+		s_cmdFrameAlign = (v && atoi(v) == 0) ? 0 : 1;         /* 默认开 */
+#endif
+	}
+	return s_cmdFrameAlign != 0;
+}
+void mgbaMobileSetCmdFrameAlign(bool enabled) { s_cmdFrameAlign = enabled ? 1 : 0; }
+
+/* 候选A修正版：CS_FORGE 翻门通道（debug.* 优先，iOS 经 setter）。默认开。 */
+#define MOBILE_CS_FORGE_ENV  "MGBAX_CS_FORGE"
+#define MOBILE_CS_FORGE_PROP "debug.mgbax.link.cs_forge"
+static int s_csForge = -1;
+static bool mobileCsForgeOn(void) {
+	if (s_csForge < 0) {
+#ifdef __ANDROID__
+		char cv[PROP_VALUE_MAX] = {0};
+		rhGetProp(MOBILE_CS_FORGE_PROP, cv);              /* debug 优先 */
+		if (!cv[0]) rhGetProp("mgbax.link.cs_forge", cv); /* 旧名回退 */
+		s_csForge = (cv[0] == '0') ? 0 : 1;               /* 默认开 */
+#else
+		const char* cv = getenv(MOBILE_CS_FORGE_ENV);
+		s_csForge = (cv && atoi(cv) == 0) ? 0 : 1;        /* 默认开 */
+#endif
+	}
+	return s_csForge != 0;
+}
+void mgbaMobileSetCsForge(bool enabled) { s_csForge = enabled ? 1 : 0; }
+
 static void mobileAlignCmdFrameHeader(struct MgbaMobile* emu, uint32_t remote) {
 	if (!emu || !emu->core || emu->core->platform(emu->core) != mPLATFORM_GBA) {
 		return;
@@ -4372,25 +4506,10 @@ static void mobileAlignCmdFrameHeader(struct MgbaMobile* emu, uint32_t remote) {
 	if (w != LINKCMD_SEND_LINK_TYPE && w != LINKCMD_INIT_BLOCK && w != LINKCMD_CONT_BLOCK && w != LINKCMD_READY_CLOSE_LINK) {
 		return;
 	}
-	static int enabled = -1;
-	if (enabled < 0) {
-		/* 【2026-11-18 H4 SIO-CMD-SIM】默认开启：校验器证明在 0x2222 落地的那一拍
-		 * 把接收端 (sc,rc) 钉成 (1,0) 是唯一能让 DoRecv 把它存进 recvQueue[0][0]
-		 * 的相位，对 phase offset 0..8 全部成立。关键在**时机**：必须在
-		 * finishMultiTransfer 触发 SerialCB/DoRecv 之前生效（ON/before=PASS,
-		 * ON/after=FAIL），且之后不得被其它索引写入者覆盖。调用点在
-		 * finishMultiTransfer 之前，是最后一个 sc/rc(+0x16/+0x17) 写入点。
-		 * MGBAX_CMD_FRAMEALIGN=0 / mgbax.link.cmd_framealign=0 可关闭。 */
-#ifdef __ANDROID__
-		char v[PROP_VALUE_MAX] = {0};
-		rhGetProp("mgbax.link.cmd_framealign", v);
-		enabled = (v[0] == '0') ? 0 : 1;   /* 默认开 */
-#else
-		const char* v = getenv("MGBAX_CMD_FRAMEALIGN");
-		enabled = (v && atoi(v) == 0) ? 0 : 1;   /* 默认开 */
-#endif
-	}
-	if (!enabled) {
+	/* 【2026-11-18 H4 SIO-CMD-SIM】默认开启：0x2222 落地那拍钉 (sc,rc)=(1,0)
+	 * 让 DoRecv 存进 recvQueue[0][0]，时机须在 finishMultiTransfer 触发 IRQ 之前。
+	 * 候选中 A 修正版整帧通道下，[LANDPROBE] 写径证成立后由 P3-b 关此门。 */
+	if (!mobileCmdFrameAlignOn()) {
 		return;
 	}
 	struct GBA* gba = (struct GBA*) emu->core->board;
@@ -4513,18 +4632,7 @@ static void completeMultiTransfer(struct MgbaMobile* emu, uint32_t remote, bool 
 	 * badChecksum。与 Qt 同语义：sc==0 时把自槽+对端槽都写成 checksum，
 	 * 这一拍 DoRecv 本来就不存字，不影响命令窗。默认开，MGBAX_CS_FORGE=0 关。 */
 	{
-		static int mforge = -1;
-		if (mforge < 0) {
-#ifdef __ANDROID__
-			char cv[PROP_VALUE_MAX] = {0};
-			rhGetProp("mgbax.link.cs_forge", cv);
-			mforge = (cv[0] == '0') ? 0 : 1;
-#else
-			const char* cv = getenv("MGBAX_CS_FORGE");
-			mforge = (cv && atoi(cv) == 0) ? 0 : 1;
-#endif
-		}
-		if (mforge && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= 4u
+		if (mobileCsForgeOn() && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= 4u
 		    && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_SENDCMD_IX_OFF) == 0u
 		    && me >= 0 && me < 4) {
 			uint16_t ck = GBAView16(gba->cpu, NAV_IW(MOBILE_GLINK_CHECKSUM));
@@ -6746,6 +6854,111 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 		}
 		return;
 	}
+	/* 候选A修正版：从机整帧接帧 + 9 拍伪重放 + 双向帧 push（方案A，与 PC 逐字同构）。
+	 * ①重挂 sioSlaveDone + armed；②每拍 land 后刷新 sioSelfSlot 并做帧 push 聚合
+	 * （从机不进 beginMultiTransfer）；③帧号用 sioFrameRxSeq/TxSeq 独立计数。
+	 * 门=0 不进入，原 word 路径逐字节零回归。 */
+	if (cmdFrameXchgOn() && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN) {
+		if (!emu->sioFrameActive) {
+			struct NetCmdFrame nf;
+			uint16_t gotF = 0;
+			uint16_t wantF = (uint16_t) (emu->sioFrameRxSeq + 1u);
+			if (netLinkTakePeerFrame(emu->link, wantF,
+			                         sioPipelineWaitMs(emu, (int) emu->sioIndex),
+			                         &nf, &gotF)) {
+				emu->sioFrameRxSeq = nf.frameNo; /* 帧已原子消费，入口推进（rcF 失败也推进） */
+				uint8_t rcF = GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVCMD_IX_OFF);
+				if (rcF == 0) {
+					if (landprobeOn()) {
+						MOBILE_LOGI("[LANDPROBE] L1 START frameNo=%u want=%u rcF=%u w0=%04X w1=%04X",
+						            (unsigned) nf.frameNo, (unsigned) wantF, (unsigned) rcF,
+						            (unsigned) nf.word[0], (unsigned) nf.word[1]);
+					}
+					for (unsigned j = 0; j < MGBAX_FRAME_WORDS + 1u; ++j) {
+						emu->sioFrameWords[j] = nf.word[j];
+					}
+					emu->sioFrameBeat = 0;
+					emu->sioFrameActive = true;
+				} else {
+					MOBILE_LOGI("[NETFAIL] FRAME_STALL side=slave why=rcF want=%u last=%u rcF=%u",
+					            (unsigned) wantF, (unsigned) emu->sioFrameRxSeq, (unsigned) rcF);
+					emu->sioFrameActive = false;
+					emu->sioSlaveArmed = false;
+					return;
+				}
+			} else {
+				MOBILE_LOGI("[NETFAIL] FRAME_STALL side=slave why=take want=%u last=%u",
+				            (unsigned) wantF, (unsigned) emu->sioFrameRxSeq);
+				emu->sioFrameActive = false;
+				emu->sioSlaveArmed = false;
+				return;
+			}
+		}
+		if (emu->sioFrameActive) {
+			emuFrameLandFrame(emu, NULL, emu->sioFrameBeat, cyclesLate);
+			/* 从机帧 push 聚合：真字来自本端 SIOMLT_SEND，不取收到的 sioFrameWords（防回显）。
+			 * 每拍先捕获真 sc（从机不进 beginMultiTransfer，无人替它刷新 blockPhase）。 */
+			MOBILE_CAPTURE_BLOCK_CTX(emu, gba->memory.io[GBA_REG(SIOMLT_SEND)]);
+			emu->sioSelfSlot = mobileHandshakeHoldWord(emu,
+			    mobileBlockOutWord(emu, gba->memory.io[GBA_REG(SIOMLT_SEND)], true));
+			emu->sioSelfSlotValid = true;
+			unsigned scAgg = GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_SENDCMD_IX_OFF);
+			if (scAgg <= 8u) {
+				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
+				emu->sioTxFrameWords[idxAgg] = (uint16_t) (emu->sioSelfSlot & 0xFFFFu);
+				++emu->sioTxFrameCount;
+				if (emu->sioTxFrameCount >= 9u) {
+					struct NetCmdFrame nfTx;
+					memset(&nfTx, 0, sizeof(nfTx));
+					nfTx.word[0] = emu->sioTxFrameWords[8];
+					for (unsigned k = 1; k <= 8; ++k) {
+						nfTx.word[k] = emu->sioTxFrameWords[k - 1];
+					}
+					if (emu->sioFrameTxSeq == 0xFFFFu) {
+						if (landprobeOn()) {
+							MOBILE_LOGI("[NETFAIL] FRAME_WRAP txSeq=FFFF -> HALT");
+						}
+						emu->sioFrameActive = false;
+						emu->sioTxFrameCount = 0;
+						return; /* 不推 seq=0（sioSlaveDoneEvent 为 void） */
+					}
+					uint16_t txNo = (uint16_t) (emu->sioFrameTxSeq + 1u);
+					nfTx.frameNo = txNo;
+					nfTx.cycles0 = emu->sioStartCycle;
+					if (netLinkPushFrame(emu->link, GBA_SIO_MULTI, &nfTx)) {
+						emu->sioFrameTxSeq = txNo;
+					}
+					emu->sioTxFrameCount = 0;
+				}
+			}
+			if (emu->sioFrameBeat < MGBAX_FRAME_WORDS) {
+				uint32_t siocntF = (gba->memory.io[GBA_REG(SIOCNT)] & ~3u) | 3u;
+				struct mTiming* tfSlave = coreTiming(emu);
+				if (tfSlave) {
+					mTimingSchedule(tfSlave, &emu->sioSlaveDone,
+					    GBASIOTransferCycles(GBA_SIO_MULTI, siocntF, gbaLinkDevices(gba->sio.driver)));
+					emu->sioSlaveArmed = true;
+				}
+				++emu->sioFrameBeat;
+				return;
+			}
+			uint8_t rcEnd = GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVCMD_IX_OFF);
+			if (landprobeOn()) {
+				MOBILE_LOGI("[LANDPROBE] side=slave L3 END rcEnd=%u cnt=%u badCk=%u qFull=%u lag=%u hwErr=%u",
+				            (unsigned) rcEnd,
+				            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVQ_CNT_OFF),
+				            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_BADCKSUM_OFF),
+				            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_QUEUEFULL_OFF),
+				            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_LAG_OFF),
+				            (unsigned) GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_HWERR_OFF));
+			}
+			emu->sioFrameActive = false;
+			if (rcEnd != 0) {
+				return; /* [LANDPROBE] END_NOT_ALIGNED 停线 */
+			}
+			return;
+		}
+	}
 	/* 3/4 人总线：从机先把自己的字推给主机（主机要收齐才广播），再等广播。
 	 * 两人走下面原来的「取对端字 → 收尾 → 回推」路径。 */
 	{
@@ -7319,6 +7532,79 @@ static void sioDoneEvent(struct mTiming* timing, void* user, uint32_t cyclesLate
 	if (!emu->sioWaiting) {
 		return;
 	}
+
+	/* 候选A修正版：整帧 9 拍伪重放早期分流（与 PC sioDoneEvent 逐字同构，
+	 * 门=0 不进入逐字路径零回归；只在 state>=4 启用，握手期走下方写真握手字）。 */
+	if (cmdFrameXchgOn() && emu->core && emu->core->platform(emu->core) == mPLATFORM_GBA) {
+		struct GBA* gbaF = (struct GBA*) emu->core->board;
+		uint8_t stF = GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF);
+		if (stF >= MOBILE_LINK_STATE_CONN) {
+			if (!emu->sioFrameActive) {
+				struct NetCmdFrame nf;
+				uint16_t gotF = 0;
+				uint16_t wantF = (uint16_t) (emu->sioFrameRxSeq + 1u);
+				if (netLinkTakePeerFrame(emu->link, wantF,
+				                         sioPipelineWaitMs(emu, (int) emu->sioIndex),
+				                         &nf, &gotF)) {
+					emu->sioFrameRxSeq = nf.frameNo; /* 帧已原子消费，入口推进（rcF 失败也推进） */
+					uint8_t rcF = GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVCMD_IX_OFF);
+					if (rcF == 0) {
+						if (landprobeOn()) {
+							MOBILE_LOGI("[LANDPROBE] side=host L1 START frameNo=%u want=%u rcF=%u w0=%04X w1=%04X",
+							            (unsigned) nf.frameNo, (unsigned) wantF, (unsigned) rcF,
+							            (unsigned) nf.word[0], (unsigned) nf.word[1]);
+						}
+						for (unsigned j = 0; j < MGBAX_FRAME_WORDS + 1u; ++j) {
+							emu->sioFrameWords[j] = nf.word[j];
+						}
+						emu->sioFrameBeat = 0;
+						emu->sioFrameActive = true;
+					} else {
+						MOBILE_LOGI("[NETFAIL] FRAME_STALL side=host why=rcF want=%u last=%u rcF=%u",
+						            (unsigned) wantF, (unsigned) emu->sioFrameRxSeq, (unsigned) rcF);
+						emu->sioFrameActive = false;
+						emu->sioWaiting = false;
+						return;
+					}
+				} else {
+					MOBILE_LOGI("[NETFAIL] FRAME_STALL side=host why=take want=%u last=%u",
+					            (unsigned) wantF, (unsigned) emu->sioFrameRxSeq);
+					emu->sioFrameActive = false;
+					emu->sioWaiting = false;
+					return;
+				}
+			}
+			if (emu->sioFrameActive) {
+				emuFrameLandFrame(emu, NULL, emu->sioFrameBeat, cyclesLate);
+				if (emu->sioFrameBeat < MGBAX_FRAME_WORDS) {
+					struct mTiming* tf = coreTiming(emu);
+					uint32_t siocntF = (gbaF->memory.io[GBA_REG(SIOCNT)] & ~3u) | 3u;
+					if (tf) {
+						mTimingSchedule(tf, &emu->sioDone,
+						    GBASIOTransferCycles(GBA_SIO_MULTI, siocntF, gbaLinkDevices(gbaF->sio.driver)));
+					}
+					++emu->sioFrameBeat;
+					return;
+				}
+				uint8_t rcEnd = GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVCMD_IX_OFF);
+				if (landprobeOn()) {
+					MOBILE_LOGI("[LANDPROBE] side=host L3 END rcEnd=%u cnt=%u badCk=%u qFull=%u lag=%u hwErr=%u",
+					            (unsigned) rcEnd,
+					            (unsigned) GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVQ_CNT_OFF),
+					            (unsigned) GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_BADCKSUM_OFF),
+					            (unsigned) GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_QUEUEFULL_OFF),
+					            (unsigned) GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_LAG_OFF),
+					            (unsigned) GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_HWERR_OFF));
+				}
+				emu->sioFrameActive = false;
+				emu->sioWaiting = false;
+				if (rcEnd != 0) {
+					return; /* [LANDPROBE] END_NOT_ALIGNED：停线 */
+				}
+				return;
+			}
+		}
+	}
 	uint32_t remote = 0;
 	uint16_t got = 0;
 	/* 3/4 人总线：主机在这一刻收齐所有从机本轮的字，再一次性广播给它们。
@@ -7865,6 +8151,49 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 	if (!emu->sioPushed || emu->sioPushIndex != emu->sioIndex) {
 		/* V11-S6/V2：主机 push 也过 mobileBlockOutWord，与自槽同 sc 同源（三端对称） */
 		uint16_t pushWord = mobileBlockOutWord(emu, local, true);
+		/* 候选A修正版：门开且 state>=4 聚合 9 拍真字成帧（与 PC 逐字同构）。
+		 * idxW 序存 tx[idxW]，满 9 显式旋转成 beat 序，sidecar 高16 不进帧字。 */
+		if (cmdFrameXchgOn() && emu->core
+		    && GBAView8(((struct GBA*) emu->core->board)->cpu,
+		                NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN) {
+			struct GBA* gbaAgg = (struct GBA*) emu->core->board;
+			unsigned scAgg = GBAView8(gbaAgg->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_SENDCMD_IX_OFF);
+			if (scAgg <= 8u) {
+				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
+				emu->sioTxFrameWords[idxAgg] = (uint16_t) (pushWord & 0xFFFFu);
+				++emu->sioTxFrameCount;
+				if (emu->sioTxFrameCount >= 9u) {
+					struct NetCmdFrame nf;
+					memset(&nf, 0, sizeof(nf));
+					nf.word[0] = emu->sioTxFrameWords[8];
+					for (unsigned k = 1; k <= 8; ++k) {
+						nf.word[k] = emu->sioTxFrameWords[k - 1];
+					}
+					/* 帧号用逐帧独立计数（前置+1，首帧=1；与 PC 同名同值）。
+					 * 不取 sioIndex（每拍钟，间隔9会被 frameQ 严格+1准入丢弃）。 */
+					if (emu->sioFrameTxSeq == 0xFFFFu) {
+						if (landprobeOn()) {
+							MOBILE_LOGI("[NETFAIL] FRAME_WRAP txSeq=FFFF -> HALT");
+						}
+						emu->sioFrameActive = false;
+						emu->sioTxFrameCount = 0;
+						return true; /* 不推 seq=0（beginMultiTransfer 返回 bool） */
+					}
+					uint16_t txNo = (uint16_t) (emu->sioFrameTxSeq + 1u);
+					nf.frameNo = txNo;
+					nf.cycles0 = emu->sioStartCycle;
+					bool txOk = netLinkPushFrame(emu->link, GBA_SIO_MULTI, &nf);
+					if (txOk) {
+						emu->sioFrameTxSeq = txNo; /* 仅成功时推进 */
+					}
+					emu->sioTxFrameCount = 0;
+				}
+				emu->sioPushValue = pushWord;
+				emu->sioPushIndex = emu->sioIndex;
+				emu->sioPushed = true;
+				return true; /* 帧通道：不走下方逐字 netLinkPush */
+			}
+		}
 		/* ROOTHUNT2：补偿 push 也带 species sidecar（覆盖所有出口） */
 		netLinkPush(emu->link, GBA_SIO_MULTI, mobilePartySidecar(emu, pushWord), emu->sioIndex, emu->sioStartCycle);
 		emu->sioPushValue = pushWord;
@@ -8271,6 +8600,11 @@ static void attachLink(struct MgbaMobile* emu) {
 		emu->sioWaiting = false;
 		emu->sioBusyCycle = 0;
 		emu->sioIndex = 0;
+		emu->sioFrameTxSeq = 0; /* 候选A帧号：会话重置，跨会话首帧=1（与 PC 同值） */
+		emu->sioFrameRxSeq = 0;
+		if (cmdFrameXchgOn()) {
+			netLinkFrameQueueReset(emu->link); /* 清 frameQ 旧尾帧，防跨会话 gap 永久停线 */
+		}
 		emu->sioPushed = false;
 		emu->sioPushValue = 0;
 		emu->sioPushIndex = 0;

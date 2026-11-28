@@ -62,6 +62,18 @@
 #ifndef MGBAX_PRED_SELFTEST
 #define MGBAX_PRED_SELFTEST         0            /* 档1 B 有状态自测探针：1=编译探针+测试分派；默认0零回归 */
 #endif
+#ifndef MGBAX_CMD_FRAME_XCHG
+#define MGBAX_CMD_FRAME_XCHG        0            /* 候选A修正版总门：0=逐字路径(零回归)；1=整帧原子交换 */
+#endif
+#ifndef MGBAX_CMD_FRAME_XCHG_ENV
+#define MGBAX_CMD_FRAME_XCHG_ENV    "MGBAX_CMD_FRAME_XCHG"  /* env 覆盖名（三端同值） */
+#endif
+#ifndef MGBAX_LANDPROBE_LOG
+#define MGBAX_LANDPROBE_LOG         0            /* 候选A写径打点：0=不打(零回归)；E2E显式开=1 */
+#endif
+#ifndef MGBAX_LANDPROBE_LOG_ENV
+#define MGBAX_LANDPROBE_LOG_ENV     "MGBAX_LANDPROBE_LOG"  /* env 覆盖名（三端同值） */
+#endif
 
 #if (MGBAX_ROLLBACK_ENABLE != 0) && (MGBAX_ROLLBACK_ENABLE != 1)
 #error "MGBAX_ROLLBACK_ENABLE must be 0 or 1"
@@ -89,6 +101,9 @@
 #endif
 #if (MGBAX_PRED_SELFTEST != 0) && (MGBAX_PRED_SELFTEST != 1)
 #error "MGBAX_PRED_SELFTEST must be 0 or 1"
+#endif
+#if (MGBAX_CMD_FRAME_XCHG != 0) && (MGBAX_CMD_FRAME_XCHG != 1)
+#error "MGBAX_CMD_FRAME_XCHG must be 0 or 1"
 #endif
 
 /* 协议控制字具名宏（三端同名同值，唯一裁决来源=本共享头；PC/mobile .c 中的

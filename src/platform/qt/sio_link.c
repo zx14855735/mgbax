@@ -284,6 +284,7 @@ static bool obsChainOn(void) {
 /* ROOTHUNT2 TRISYNC 裸 hex 收口宏（三端对称，禁裸字面量） */
 #define SIO_LINKTYPE_MULTI        0x2255u   /* LINKTYPE_MULTI (4P) */
 #define SIO_LINK_STAT_QUEUE_FULL  0x00004000u /* LINK_STAT_ERROR_QUEUE_FULL */
+#define SIO_GLINK_RECVQ_CNT_OFF   0x0FBDu   /* gLink.recvQueue.count 偏移（link.h struct 布局） */
 #define SIO_GLINK_HWERR_OFF       0x10u     /* gLink.hardwareError 偏移 */
 #define SIO_GLINK_BADCKSUM_OFF    0x11u     /* gLink.badChecksum 偏移 */
 #define SIO_GLINK_QUEUEFULL_OFF   0x12u     /* gLink.queueFull 偏移 */
@@ -643,6 +644,27 @@ static void sioResolveCodeDelta(struct SioLink* sio) {
 #include "platform/gboy/gnp_manifest.h"
 #include "platform/gboy/gboy_netparty_abi.h"
 
+/* 候选A修正版门读取：与 link_net.c:cmdFrameXchgOn 逐字同构（三端同名同值）。
+ * MGBAX_CMD_FRAME_XCHG 默认 0；#if 包裹下默认恒 false，env 需 -D 重编开启。 */
+static bool cmdFrameXchgOn(void) {
+#if MGBAX_CMD_FRAME_XCHG
+	const char* e = getenv(MGBAX_CMD_FRAME_XCHG_ENV);
+	return (e && e[0] && e[0] != '0');
+#else
+	return false;
+#endif
+}
+
+/* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印 [LANDPROBE]（默认0零回归）。 */
+static bool landprobeOn(void) {
+#if MGBAX_LANDPROBE_LOG
+	const char* e = getenv(MGBAX_LANDPROBE_LOG_ENV);
+	return (e && e[0] && e[0] != '0');
+#else
+	return false;
+#endif
+}
+
 /* ===== 档1 A 预测回滚：影子槽类型定义见共享头 gboy_netparty_abi.h（三端同名同值）===== */
 #define MGBAX_PRED_IDX_MASK (MGBAX_PREDICT_HISTORY - 1u)
 
@@ -840,6 +862,16 @@ struct SioLink {
 	uint16_t sioBlockFrame[8];
 	uint8_t sioBlockFrameIdx;
 	bool sioBlockFrameValid;
+	/* 候选A修正版：整帧接帧 + 9 拍伪重放的影子状态（私有 struct，不改导出头）。 */
+	uint16_t sioFrameWords[9];   /* 已旋转的 beat 序：[0]=checksum,[1..8]=data[0..7] */
+	uint8_t sioFrameBeat;        /* 当前伪重放拍号 0..8 */
+	bool sioFrameActive;         /* 是否正在伪重放一帧 */
+	uint16_t sioTxFrameWords[9]; /* 发包聚合：idxW 序 [0..8]，[8]=checksum */
+	uint8_t sioTxFrameCount;     /* 已聚合字数 0..9，满 9 发一帧 */
+	/* 候选A帧号（逐帧独立计数，与 sioIndex 每拍钟解耦；首帧=1）：
+	 * 发端每成功发一帧 txSeq+1；收端按 rxSeq+1 精确 take 对端帧。四计数双向独立。 */
+	uint16_t sioFrameTxSeq;
+	uint16_t sioFrameRxSeq;
 	/* ROOTHUNT2 V1 相位锁：起轮捕获的 gLink.sendCmdIndex（0..8，只读不写索引）。
 	 * 自槽与 push 必须用同一个 sc 取同一个块字，否则两端 checksum 累加不一致。 */
 	uint8_t sioBlockPhase;
@@ -2618,6 +2650,35 @@ static void maybeRearmHandshake(struct SioLink* sio) {
 
 /* 四槽凑齐之后的公共收尾：耗时统计、诊断日志、写 SIOMULTI、发 SIO 中断。
  * 两人直连和 3/4 人总线都汇到这里，诊断口径保持一致。 */
+/* 候选A修正版：整帧落地的唯一合法写入口（与 finishMultiTransfer 平行的 static）。
+ * 体内只装配 data[4] 并调 core 唯一收口 GBASIOMultiplayerFinishTransfer，
+ * 绕开 finishMultiTransfer 内的 maybeRearm/RHSLVINJ/CS_FORGE 等写径补丁 → 零 GBAPatch。
+ * 帧字来自对端真 gSendCmd（由 link_net 帧通道搬运），本函数不写任何游戏态 RAM。 */
+static void emuFrameLandFrame(struct SioLink* sio, const struct NetCmdFrame* frame,
+                              unsigned k, uint32_t cyclesLate) {
+	struct GBA* gba = (struct GBA*) sio->core->board;
+	int me = netLinkPlayer(sio->link);
+	uint16_t data[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+	if (me >= 0 && me < 4) {
+		/* 自槽与推给对端的 own 严格同源（禁实时 SIOMLT_SEND 兜底） */
+		data[me] = sioWordOrEmpty(sio, sio->sioSelfSlot);
+		data[me == 0 ? 1 : 0] = sio->sioFrameWords[k]; /* 对端真帧字（beat 序） */
+	}
+	/* 与 sio_link.c 既有 core finish 同一调用；cyclesLate 原样透传不改时序。 */
+	GBASIOMultiplayerFinishTransfer(&gba->sio, data, cyclesLate);
+	/* [LANDPROBE] L2 每拍喂字证据（仅诊断门开时打印；零 GBAPatch 写径不变）。 */
+	if (landprobeOn()) {
+		int peerL = (me >= 0 && me < 4) ? (me == 0 ? 1 : 0) : -1;
+		fprintf(stderr, "[LANDPROBE] side=host L2 k=%u dataPeer=%04X sc=%u rc=%u cycles=%u\n",
+		        k, (unsigned) sio->sioFrameWords[k],
+		        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_SENDCMD_IX_OFF),
+		        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVCMD_IX_OFF),
+		        (unsigned) cyclesLate);
+		(void) peerL;
+	}
+	(void) frame; /* frame 已解进 sioFrameWords，此处仅保留签名对称性 */
+}
+
 static void finishMultiTransfer(struct SioLink* sio, uint16_t data[4], uint32_t cyclesLate) {
 	struct GBA* gba = (struct GBA*) sio->core->board;
 	int me = netLinkPlayer(sio->link);
@@ -5786,6 +5847,115 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 		sioSlaveSkip(sio, 4);
 		return;
 	}
+	/* 候选A修正版：从机整帧接帧 + 9 拍伪重放 + 双向帧 push（方案A）。
+	 * 与主机 sioDoneEvent 接帧块逐字同构，但：①重挂 sioSlaveDone + armed；
+	 * ②每拍 land 后刷新本端 sioSelfSlot 并做帧 push 聚合（从机不进 beginMultiTransfer）；
+	 * ③终点不依赖 sioIndex（帧号已用 sioFrameRxSeq/TxSeq 独立计数）。
+	 * 门=0 不进入，原 word 路径逐字节零回归。 */
+	if (cmdFrameXchgOn() && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN) {
+		if (!sio->sioFrameActive) {
+			struct NetCmdFrame nf;
+			uint16_t gotF = 0;
+			uint16_t wantF = (uint16_t) (sio->sioFrameRxSeq + 1u);
+			if (netLinkTakePeerFrame(sio->link, wantF,
+			                         sioPipelineWaitMs(sio, (int) sio->sioIndex),
+			                         &nf, &gotF)) {
+				sio->sioFrameRxSeq = nf.frameNo; /* 帧已原子消费，入口推进 rxSeq（rcF 失败也推进） */
+				uint8_t rcF = GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVCMD_IX_OFF);
+				if (rcF == 0) {
+					/* [LANDPROBE] L1 起点成功证据（Dequeue 后覆盖影子前，逐字比对窗口） */
+					if (landprobeOn()) {
+						fprintf(stderr, "[LANDPROBE] side=slave L1 START frameNo=%u want=%u rcF=%u w0=%04X w1=%04X\n",
+						        (unsigned) nf.frameNo, (unsigned) wantF, (unsigned) rcF,
+						        (unsigned) nf.word[0], (unsigned) nf.word[1]);
+					}
+					for (unsigned j = 0; j < MGBAX_FRAME_WORDS + 1u; ++j) {
+						sio->sioFrameWords[j] = nf.word[j];
+					}
+					sio->sioFrameBeat = 0;
+					sio->sioFrameActive = true;
+				} else {
+					/* [LANDPROBE] START_NOT_ALIGNED：fail-closed 停线，禁落穿逐字路径 */
+					fprintf(stderr, "[NETFAIL] FRAME_STALL side=slave why=rcF want=%u last=%u rcF=%u\n",
+					        (unsigned) wantF, (unsigned) sio->sioFrameRxSeq, (unsigned) rcF);
+					sio->sioFrameActive = false;
+					sio->sioSlaveArmed = false;
+					return;
+				}
+			} else {
+				/* take 超时/失败：帧未消费，rxSeq 不动；fail-closed 停线 */
+				fprintf(stderr, "[NETFAIL] FRAME_STALL side=slave why=take want=%u last=%u\n",
+				        (unsigned) wantF, (unsigned) sio->sioFrameRxSeq);
+				sio->sioFrameActive = false;
+				sio->sioSlaveArmed = false;
+				return;
+			}
+		}
+		if (sio->sioFrameActive) {
+			emuFrameLandFrame(sio, NULL, sio->sioFrameBeat, cyclesLate);
+			/* 从机帧 push 聚合：真字来自本端 SIOMLT_SEND，不取收到的 sioFrameWords（防回显）。
+			 * 每拍先捕获真 sc（从机不进 beginMultiTransfer，无人替它刷新 sioBlockPhase）。 */
+			SIO_CAPTURE_BLOCK_CTX(sio, gba, gba->memory.io[GBA_REG(SIOMLT_SEND)]);
+			sio->sioSelfSlot = sioWordOrEmpty(sio,
+			    sioBlockOutWord(sio, gba->memory.io[GBA_REG(SIOMLT_SEND)], true, gba));
+			unsigned scAgg = GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_SENDCMD_IX_OFF);
+			if (scAgg <= 8u) {
+				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
+				sio->sioTxFrameWords[idxAgg] = (uint16_t) (sio->sioSelfSlot & 0xFFFFu);
+				++sio->sioTxFrameCount;
+				if (sio->sioTxFrameCount >= 9u) {
+					struct NetCmdFrame nfTx;
+					memset(&nfTx, 0, sizeof(nfTx));
+					nfTx.word[0] = sio->sioTxFrameWords[8];
+					for (unsigned k = 1; k <= 8; ++k) {
+						nfTx.word[k] = sio->sioTxFrameWords[k - 1];
+					}
+					if (sio->sioFrameTxSeq == 0xFFFFu) {
+						if (landprobeOn()) {
+							fprintf(stderr, "[NETFAIL] FRAME_WRAP side=slave txSeq=FFFF -> HALT\n");
+						}
+						sio->sioFrameActive = false;
+						sio->sioTxFrameCount = 0;
+						return; /* 不推 seq=0（sioSlaveDoneEvent 为 void） */
+					}
+					uint16_t txNo = (uint16_t) (sio->sioFrameTxSeq + 1u);
+					nfTx.frameNo = txNo;
+					nfTx.cycles0 = sio->sioStartCycle;
+					if (netLinkPushFrame(sio->link, GBA_SIO_MULTI, &nfTx)) {
+						sio->sioFrameTxSeq = txNo;
+					}
+					sio->sioTxFrameCount = 0;
+				}
+			}
+			if (sio->sioFrameBeat < MGBAX_FRAME_WORDS) {
+				uint32_t siocntF = (gba->memory.io[GBA_REG(SIOCNT)] & ~3u) | 3u;
+				struct mTiming* tfSlave = coreTiming(sio);
+				if (tfSlave) {
+					mTimingSchedule(tfSlave, &sio->sioSlaveDone,
+					    GBASIOTransferCycles(GBA_SIO_MULTI, siocntF, gbaLinkDevices(gba->sio.driver)));
+					sio->sioSlaveArmed = true;
+				}
+				++sio->sioFrameBeat;
+				return;
+			}
+			uint8_t rcEnd = GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVCMD_IX_OFF);
+			/* [LANDPROBE] L3 终点五类断言（只读诊断，门开才打印）。 */
+			if (landprobeOn()) {
+				fprintf(stderr, "[LANDPROBE] side=slave L3 END rcEnd=%u cnt=%u badCk=%u qFull=%u lag=%u hwErr=%u\n",
+				        (unsigned) rcEnd,
+				        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVQ_CNT_OFF),
+				        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_BADCKSUM_OFF),
+				        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_QUEUEFULL_OFF),
+				        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_LAG_OFF),
+				        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_HWERR_OFF));
+			}
+			sio->sioFrameActive = false;
+			if (rcEnd != 0) {
+				return; /* [LANDPROBE] END_NOT_ALIGNED 停线 */
+			}
+			return;
+		}
+	}
 	/* bus 模式下的启动期保护：游戏还没进入联机代码（gLinkCallback == 0）时，
 	 * boot/BIOS 的 MULTI 探测不该被总线参与。否则三核在启动期就互相喂字，
 	 * boot 卡在 `MULTI m=494E im=0 pc=0` 再也进不去（实测 3 人 cb2=0）。
@@ -7194,6 +7364,90 @@ static void sioDoneEvent(struct mTiming* timing, void* user, uint32_t cyclesLate
 	if (!sio->sioWaiting) {
 		return;
 	}
+
+	/* 候选A修正版：整帧 9 拍伪重放早期分流（门=0 时不进入，逐字路径零回归）。
+	 * 只在 state>=4 (CONN_ESTABLISHED) 启用；握手期仍走下方原路径写真握手字。 */
+	if (cmdFrameXchgOn() && sio->core && sio->core->platform(sio->core) == mPLATFORM_GBA) {
+		struct GBA* gbaF = (struct GBA*) sio->core->board;
+		uint8_t stF = GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF);
+		if (stF >= SIO_LINK_STATE_CONN) {
+			/* 接新帧：取一帧 → 解到 beat 序影子 → 起点断言 recvCmdIndex==0 */
+			if (!sio->sioFrameActive) {
+				struct NetCmdFrame nf;
+				uint16_t gotF = 0;
+				uint16_t wantF = (uint16_t) (sio->sioFrameRxSeq + 1u);
+				if (netLinkTakePeerFrame(sio->link, wantF,
+				                         sioPipelineWaitMs(sio, (int) sio->sioIndex),
+				                         &nf, &gotF)) {
+					/* 帧已原子消费，入口即推进 rxSeq（rcF 失败也推进）用 nf.frameNo */
+					sio->sioFrameRxSeq = nf.frameNo;
+					uint8_t rcF = GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVCMD_IX_OFF);
+					if (rcF != 0) {
+						fprintf(stderr, "[NETFAIL] FRAME_STALL side=host why=rcF want=%u last=%u rcF=%u\n",
+						        (unsigned) wantF, (unsigned) sio->sioFrameRxSeq, (unsigned) rcF);
+						sio->sioFrameActive = false;
+						sio->sioWaiting = false;
+						return; /* 禁落穿 bus/快帧/逐字路径 */
+					} else {
+						if (landprobeOn()) {
+							fprintf(stderr, "[LANDPROBE] side=host L1 START frameNo=%u want=%u rcF=%u w0=%04X w1=%04X\n",
+							        (unsigned) nf.frameNo, (unsigned) wantF, (unsigned) rcF,
+							        (unsigned) nf.word[0], (unsigned) nf.word[1]);
+						}
+						for (unsigned j = 0; j < MGBAX_FRAME_WORDS + 1u; ++j) {
+							sio->sioFrameWords[j] = nf.word[j]; /* beat 序，已旋转 */
+						}
+						sio->sioFrameBeat = 0;
+						sio->sioFrameActive = true;
+					}
+				} else {
+					fprintf(stderr, "[NETFAIL] FRAME_STALL side=host why=take want=%u last=%u\n",
+					        (unsigned) wantF, (unsigned) sio->sioFrameRxSeq);
+					sio->sioFrameActive = false;
+					sio->sioWaiting = false;
+					return; /* 禁落穿 */
+				}
+			}
+			/* 伪重放当前拍：每拍一次 emuFrameLandFrame + 自行重挂（不取网络） */
+			if (sio->sioFrameActive) {
+				emuFrameLandFrame(sio, NULL, sio->sioFrameBeat, cyclesLate);
+				if (sio->sioFrameBeat < MGBAX_FRAME_WORDS) {
+					struct mTiming* tf = coreTiming(sio);
+					uint32_t siocntF = (gbaF->memory.io[GBA_REG(SIOCNT)] & ~3u) | 3u;
+					if (tf) {
+						mTimingSchedule(tf, &sio->sioDone,
+						    GBASIOTransferCycles(GBA_SIO_MULTI, siocntF, gbaLinkDevices(gbaF->sio.driver)));
+					}
+					++sio->sioFrameBeat;
+					return;
+				}
+				/* 第 9 拍完成：终点 recvCmdIndex 归零是"9 拍原生消费"的核心证据。
+				 * 不归零 = 伪重放相位漂移，fail-closed 停线，不发下一拍。
+				 * 其余终点字段（recvQueue.count+1 / badChecksum / lag /
+				 * gRecvCmds[peer][0..7]==frame.word[1..8]）由下方 [LANDPROBE]
+				 * 日志在真 E2E 逐帧判读（须具名宏运行时解析，避免编码期猜地址）。 */
+				uint8_t rcEnd = GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVCMD_IX_OFF);
+				if (landprobeOn()) {
+					fprintf(stderr, "[LANDPROBE] side=host L3 END rcEnd=%u cnt=%u badCk=%u qFull=%u lag=%u hwErr=%u\n",
+					        (unsigned) rcEnd,
+					        (unsigned) GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVQ_CNT_OFF),
+					        (unsigned) GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_BADCKSUM_OFF),
+					        (unsigned) GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_QUEUEFULL_OFF),
+					        (unsigned) GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_LAG_OFF),
+					        (unsigned) GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_HWERR_OFF));
+				}
+				if (rcEnd != 0) {
+					/* [LANDPROBE] END_NOT_ALIGNED：停线，不继续伪重放 */
+					sio->sioFrameActive = false;
+					sio->sioWaiting = false;
+					return;
+				}
+				sio->sioFrameActive = false;
+				sio->sioWaiting = false;
+				return;
+			}
+		}
+	}
 	/* 3/4 人总线：主机在这一刻收齐所有从机本轮的字，再一次性广播给它们。
 	 *
 	 * 两处判据都不能省：
@@ -7759,6 +8013,48 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 		 * state>=4 且 local==0（DoSend 空队列写 0）时，自槽是 0，这里若推
 		 * 0xFFFF，两端 8 轮累加和就不等 → badChecksum(0x2000)。 */
 		uint16_t pushWord = sioWordOrEmpty(sio, sioBlockOutWord(sio, local, true, gba));  /* 方案2：逐字推真块帧 */
+		/* 候选A修正版：门开且 state>=4 时把 9 拍真字聚合成一帧。idxW 序存
+		 * tx[idxW]，满 9 后显式旋转成 beat 序（word[0]=tx[8] checksum,
+		 * word[k]=tx[k-1]）才发，漏旋即整体错一格。sidecar 高16 不进帧字。 */
+		if (cmdFrameXchgOn()
+		    && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN) {
+			unsigned scAgg = GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_SENDCMD_IX_OFF);
+			if (scAgg <= 8u) {
+				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
+				sio->sioTxFrameWords[idxAgg] = (uint16_t) (pushWord & 0xFFFFu);
+				++sio->sioTxFrameCount;
+				if (sio->sioTxFrameCount >= 9u) {
+					struct NetCmdFrame nf;
+					memset(&nf, 0, sizeof(nf));
+					nf.word[0] = sio->sioTxFrameWords[8]; /* checksum */
+					for (unsigned k = 1; k <= 8; ++k) {
+						nf.word[k] = sio->sioTxFrameWords[k - 1]; /* data[0..7] */
+					}
+					/* 帧号用逐帧独立计数（前置+1，首帧=1）；不取 pushLabel/sioIndex
+					 * （那是每拍钟，会让连续帧间隔9被 frameQ 严格+1准入丢弃）。 */
+					if (sio->sioFrameTxSeq == 0xFFFFu) {
+						if (landprobeOn()) {
+							fprintf(stderr, "[NETFAIL] FRAME_WRAP side=host txSeq=FFFF -> HALT\n");
+						}
+						sio->sioFrameActive = false;
+						sio->sioTxFrameCount = 0;
+						return true; /* 不推 seq=0，干净停线（beginMultiTransfer 返回 bool） */
+					}
+					uint16_t txNo = (uint16_t) (sio->sioFrameTxSeq + 1u);
+					nf.frameNo = txNo;
+					nf.cycles0 = sio->sioStartCycle;
+					bool txOk = netLinkPushFrame(sio->link, GBA_SIO_MULTI, &nf);
+					if (txOk) {
+						sio->sioFrameTxSeq = txNo; /* 仅成功时推进，失败留同号不产生空洞 */
+					}
+					sio->sioTxFrameCount = 0;
+				}
+				sio->sioPushValue = local;
+				sio->sioPushIndex = pushLabel;
+				sio->sioPushed = true;
+				return true; /* 帧通道：不走下方逐字 netLinkPush */
+			}
+		}
 		/* 主机的 9 拍索引用 local 的高 16 位随行（见 sioPackPush）。 */
 		uint32_t pushPayload = sioOutboundPayload(sio, pushWord);
 		netLinkPush(sio->link, GBA_SIO_MULTI, pushPayload, pushLabel, sio->sioStartCycle);
@@ -8225,6 +8521,11 @@ static void attachLink(struct SioLink* sio) {
 		sio->sioWaiting = false;
 		sio->sioBusyCycle = 0;
 		sio->sioIndex = 0;
+		sio->sioFrameTxSeq = 0; /* 候选A帧号：会话重置，跨会话首帧=1 */
+		sio->sioFrameRxSeq = 0;
+		if (cmdFrameXchgOn()) {
+			netLinkFrameQueueReset(sio->link); /* 清 frameQ 旧尾帧，防跨会话 gap 永久停线 */
+		}
 		sio->sioPushed = false;
 		sio->sioPushValue = 0;
 		sio->sioPushIndex = 0;

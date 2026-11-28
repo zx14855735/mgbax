@@ -2606,6 +2606,18 @@ def main():
     # 路线A：从机握手保持门（推真 B9A0 + 窗口重装，移动端 debug.* 属性，默认开）。
     setprop("debug.mgbax.link.hs_hold",
             "1" if env.get("MGBAX_HS_HOLD", "1") != "0" else "0")
+    # 候选A：CMD-FRAMEALIGN / CS_FORGE 翻门（默认开；P3-b 用 --env ...=0 三端同值关）。
+    setprop("debug.mgbax.link.cmd_framealign",
+            "1" if env.get("MGBAX_CMD_FRAMEALIGN", "1") != "0" else "0")
+    setprop("debug.mgbax.link.cs_forge",
+            "1" if env.get("MGBAX_CS_FORGE", "1") != "0" else "0")
+    # 候选A总门：Android am start 不传 env，debug.* prop 是帧通道唯一开启通道
+    # （须同时 -D MGBAX_CMD_FRAME_XCHG=1 重编）。默认 0，--env=1 开启。
+    setprop("debug.mgbax.link.cmd_frame_xchg",
+            "1" if env.get("MGBAX_CMD_FRAME_XCHG", "0") == "1" else "0")
+    # 候选A写径打点门（默认0，跑[LANDPROBE]时 --env=1 开启）
+    setprop("debug.mgbax.link.landprobe_log",
+            "1" if env.get("MGBAX_LANDPROBE_LOG", "0") == "1" else "0")
     # BF1：主机握手字真自回环门（默认关，显式 =1 才开；只搬运真字非造字）。
     setprop("debug.mgbax.link.sio_master_echo",
             "1" if env.get("MGBAX_SIO_MASTER_ECHO", "0") == "1" else "0")

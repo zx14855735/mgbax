@@ -35,6 +35,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let hsHold = UserDefaults.standard.object(forKey: "mgbax.link.hs_hold") as? Bool
             ?? (hsHoldEnv.map { $0 != "0" } ?? true)
         mgbaMobileSetHsHold(hsHold)
+        // 候选A：CMD-FRAMEALIGN / CS_FORGE 翻门，默认开；显式 env=0 或
+        // UserDefaults false 秒回退（与 PC MGBAX_* 及 Android debug.* 同值）。
+        let cmdFrameAlignEnv = getenv("MGBAX_CMD_FRAMEALIGN").flatMap { String(cString: $0) }
+        let cmdFrameAlign = UserDefaults.standard.object(forKey: "mgbax.link.cmd_framealign") as? Bool
+            ?? (cmdFrameAlignEnv.map { $0 != "0" } ?? true)
+        mgbaMobileSetCmdFrameAlign(cmdFrameAlign)
+        let csForgeEnv = getenv("MGBAX_CS_FORGE").flatMap { String(cString: $0) }
+        let csForge = UserDefaults.standard.object(forKey: "mgbax.link.cs_forge") as? Bool
+            ?? (csForgeEnv.map { $0 != "0" } ?? true)
+        mgbaMobileSetCsForge(csForge)
         // BF1：主机握手字真自回环门（默认关，只搬运游戏真写的 8FFF 非造字）。
         let masterEcho = (getenv("MGBAX_SIO_MASTER_ECHO").flatMap { String(cString: $0) } == "1")
             || UserDefaults.standard.bool(forKey: "mgbax.link.sio_master_echo")
