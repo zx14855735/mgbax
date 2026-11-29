@@ -60,8 +60,12 @@ android {
                         "-DDISABLE_DEPS=OFF",
                         "-DPNG_HARDWARE_OPTIMIZATIONS=OFF",
                         "-DSKIP_GIT=ON"
-                cFlags "-D_GNU_SOURCE"
-                cppFlags "-D_GNU_SOURCE"
+                // MGBAX_* 门编译期注入（默认空，零回归）；验证门开 APK 时设
+                // MGBAX_ANDROID_CFLAGS="-DMGBAX_CMD_FRAME_XCHG=1 -DMGBAX_LANDPROBE_LOG=1" gradle 重编
+                def extraCNative = System.getenv("MGBAX_ANDROID_CFLAGS") ?: ""
+                def extraCppNative = System.getenv("MGBAX_ANDROID_CPPFLAGS") ?: ""
+                cFlags "-D_GNU_SOURCE" + (extraCNative ? " ${extraCNative}" : "")
+                cppFlags "-D_GNU_SOURCE" + (extraCppNative ? " ${extraCppNative}" : "")
             }
         }
     }

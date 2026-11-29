@@ -263,6 +263,18 @@ static inline uint32_t navCb2Ptr(void) {
 #include "platform/gboy/gnp_manifest.h"
 #include "platform/gboy/gboy_netparty_abi.h"
 
+/* 【门 getter 前置声明】Android 属性读取层定义在下方 :600 区，但多个候选A门 getter
+ * （cmd_frame_xchg/hs_early_frame/frame_dedup_agg/landprobe_log）在它之前用到 rhGetProp/
+ * PROP_VALUE_MAX。门默认0时 #if 裁掉不报，-D 开编译期门时暴露 undeclared。此处前置声明
+ * 一次性修复所有门 getter，不改运行时行为。 */
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#ifndef PROP_VALUE_MAX
+#define PROP_VALUE_MAX 92
+#endif
+static void rhGetProp(const char* name, char* value);
+#endif
+
 /* 候选A修正版门读取：与 link_net.c:cmdFrameXchgOn / PC sio_link.c 逐字同构
  * （三端同名同值）。默认 0；#if 包裹下默认恒 false，env 需 -D 重编开启。
  * iOS：App 不传 env、无 Android rhGetProp ⇒ 经 mgbaMobileSetCmdFrameXchg()
