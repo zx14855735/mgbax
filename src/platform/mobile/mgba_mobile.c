@@ -1280,6 +1280,10 @@ struct MgbaMobile {
 	uint32_t sioPredMismatchSeq;
 	uint32_t sioPredVsFastConflict;
 	bool sioRemoteIsPredicted;
+	/* A6-R1 块首真字真槽路由（门 MGBAX_BLOCK_HEAD_ROUTE，默认0）：与 PC 对称。 */
+	bool sioBlockHeadPending;
+	uint16_t sioBlockHeadWord;
+	uint8_t sioBlockHeadIdx;
 	struct NgLatch sioNgLatch;
 	struct NgHist sioNgHist[MGBAX_PREDICT_HISTORY];
 	/* 历史按键（按 frameNo 索引，confirmed-only 回放用），与 savestate 分离。 */
@@ -3692,6 +3696,8 @@ static bool mobileMasterEchoOn(void);      /* BF1 主机字回环门，定义见
 static bool mobileHandshakeNoBarrierOn(void); /* 握手期跳过 400ms tick 栅栏门，定义见下方 */
 static bool mobileLabelAnyOn(void);           /* 宽松 label 取字门（对齐 PC MGBAX_LABEL_ANY），定义见下方 */
 static bool mobilePhaseFixOn(void);           /* PHASE-FIX: rem==1 后继续钉 party 块帧首相位，定义见下方 */
+static bool mobileBlockHeadRouteOn(void);      /* A6-R1: 块首真字真槽路由门，定义见下方 */
+static bool mobileIsBlockWord(uint16_t w);     /* A6-R1 路由块调用点在前，前置声明（定义在下方） */
 static bool b7Verbose(void);                /* ROOTHUNT2 B7 打点门，定义见下方 */
 static void mobileBattleKeepAlive(struct MgbaMobile* emu);  /* 定义见下方 */
 static bool mobileInBattleStartup(struct MgbaMobile* emu);  /* 定义见下方 */
@@ -4671,6 +4677,35 @@ static void completeMultiTransfer(struct MgbaMobile* emu, uint32_t remote, bool 
 	    && emu->sioMasterEchoWord == LINK_HANDSHAKE_MASTER
 	    && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) < MOBILE_LINK_STATE_CONN) {
 		data[0] = emu->sioMasterEchoWord;   /* 主机自发字真回环进 SIOMULTI0 */
+	}
+	/* 【A6-R1 块首真字真槽路由】st>=4 块期专用，与 BF1(st<4) 互斥；只搬 network 真块首字，
+	 * 按随包 idxW 命中自然 rc 才投递 data[peer]，使 DoRecv 存进 gRecvCmds[i][0]。
+	 * 红线:来自 remote 且 !sioRemoteIsPredicted，不命中不填常量。与 PC 逐字对称。 */
+	if (haveRemote && mobileBlockHeadRouteOn() && emu->core
+	    && emu->core->platform(emu->core) == mPLATFORM_GBA && !emu->sioRemoteIsPredicted) {
+		struct GBA* ga = (struct GBA*) emu->core->board;
+		if (ga && ga->cpu
+		    && GBAView8(ga->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN) {
+			uint16_t w = (uint16_t) remote;
+			unsigned rcNat = GBAView8(ga->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_RECVCMD_IX_OFF);
+			if (mobileIsBlockWord(w)) {
+				emu->sioBlockHeadWord = w;
+				emu->sioBlockHeadIdx = (uint8_t) ((remote >> MGBAX_BLOCK_HEAD_IDX_SHIFT) & MGBAX_BLOCK_HEAD_IDX_MASK);
+				emu->sioBlockHeadPending = true;
+				if (landprobeOn()) {
+					MOBILE_LOGI("[A6RH] cap w=%04X idx=%u rc=%u", (unsigned) w,
+					            (unsigned) emu->sioBlockHeadIdx, rcNat);
+				}
+			}
+			if (emu->sioBlockHeadPending && rcNat == emu->sioBlockHeadIdx) {
+				data[me == 0 ? 1 : 0] = emu->sioBlockHeadWord;
+				emu->sioBlockHeadPending = false;
+				if (landprobeOn()) {
+					MOBILE_LOGI("[A6RH] hit w=%04X rc=%u -> gRecvCmds[i][0]",
+					            (unsigned) emu->sioBlockHeadWord, rcNat);
+				}
+			}
+		}
 	}
 	/* 【ROOTHUNT CS_FORGE】mobile 侧原本完全没有校验和伪造（Qt 有）：gen8 的
 	 * DoRecv 在 sendCmdIndex==0 轮把 gLink.checksum 与【自己那一格】比对，
@@ -5780,6 +5815,26 @@ static bool mobilePhaseFixOn(void) {
 	}
 	return s_phaseFix != 0;
 }
+/* A6-R1 块首真字真槽路由门（默认0零回归；三端同名同值，与 PC sioBlockHeadRouteOn 对称）。 */
+static int s_blockHeadRoute = -1;
+static bool mobileBlockHeadRouteOn(void) {
+	if (s_blockHeadRoute < 0) {
+#if MGBAX_BLOCK_HEAD_ROUTE
+#ifdef __ANDROID__
+		char p[PROP_VALUE_MAX] = {0};
+		rhGetProp("debug.mgbax.link.block_head_route", p);
+		s_blockHeadRoute = (p[0] == '1') ? 1 : 0;
+#else
+		const char* e = getenv(MGBAX_BLOCK_HEAD_ROUTE_ENV);
+		s_blockHeadRoute = (e && e[0] && e[0] != '0') ? 1 : 0;
+#endif
+#else
+		s_blockHeadRoute = 0;
+#endif
+	}
+	return s_blockHeadRoute != 0;
+}
+void mgbaMobileSetBlockHeadRoute(bool enabled) { s_blockHeadRoute = enabled ? 1 : 0; }
 void mgbaMobileSetBlock2222(bool enabled) { s_block2222 = enabled ? 1 : 0; }
 /* 【path B / LocalBus 握手字保真】独立布尔门：默认开，=0 秒回退。与 PC
  * sioBusHsPreserveOn 逐字对称。busGot<=0 abort 收尾时把本轮真 SIOMLT_SEND

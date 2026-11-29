@@ -84,6 +84,23 @@
 #ifndef MGBAX_LINK_HS_EARLY_FRAME_ENV
 #define MGBAX_LINK_HS_EARLY_FRAME_ENV "MGBAX_LINK_HS_EARLY_FRAME"  /* env 覆盖名（三端同值） */
 #endif
+/* A6-R1 块首真字真槽路由具名实验门（默认0零回归；针对 brs 恒0:块首BBBB落错格）。
+ * st>=4 块期专用；只搬运 network remote 里的真块首字(BBBB/8888/2222)，按随包 idxW
+ * 命中自然 rc 才投递到 data[peer]，使 DoRecv 存进 gRecvCmds[i][0](ProcessRecvCmds 唯一读格)。
+ * 红线:锁存字必须来自 remote 且 !sioRemoteIsPredicted；不得强写常量块首(造假)。
+ * 三端同名同值；灰区门、不进零注入 CROSSED 裁决。 */
+#ifndef MGBAX_BLOCK_HEAD_ROUTE
+#define MGBAX_BLOCK_HEAD_ROUTE   0
+#endif
+#ifndef MGBAX_BLOCK_HEAD_ROUTE_ENV
+#define MGBAX_BLOCK_HEAD_ROUTE_ENV "MGBAX_BLOCK_HEAD_ROUTE"  /* env 覆盖名（三端同值） */
+#endif
+#ifndef MGBAX_BLOCK_HEAD_IDX_MASK
+#define MGBAX_BLOCK_HEAD_IDX_MASK 0xFu     /* 随包 idxW 槽号掩码 */
+#endif
+#ifndef MGBAX_BLOCK_HEAD_IDX_SHIFT
+#define MGBAX_BLOCK_HEAD_IDX_SHIFT 16u     /* 随包 idxW 槽号位移 (与 sioIdxDeliver 同) */
+#endif
 
 #if (MGBAX_ROLLBACK_ENABLE != 0) && (MGBAX_ROLLBACK_ENABLE != 1)
 #error "MGBAX_ROLLBACK_ENABLE must be 0 or 1"

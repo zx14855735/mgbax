@@ -1094,6 +1094,11 @@ struct SioLink {
 	uint32_t sioPredMismatchSeq;
 	uint32_t sioPredVsFastConflict;   /* 双预测源互斥自证，正常恒 0 */
 	bool sioRemoteIsPredicted;        /* 本轮 remote 是投机字（写径拦截用） */
+	/* A6-R1 块首真字真槽路由（门 MGBAX_BLOCK_HEAD_ROUTE，默认0）：锁存 network 真块首字，
+	 * 待自然 rc 命中随包 idxW 再投递 data[peer]；只搬真字、不造字。 */
+	bool sioBlockHeadPending;
+	uint16_t sioBlockHeadWord;
+	uint8_t sioBlockHeadIdx;
 	struct NgLatch sioNgLatch;        /* diag 保真（回滚层只读） */
 	struct NgHist sioNgHist[MGBAX_PREDICT_HISTORY]; /* 按帧索引，与 savestate 分离 */
 };
@@ -1762,6 +1767,15 @@ static bool sioIsBlockWord(uint16_t w) {
 	 * 非伪造；B7BLK 打点的 frame= 也随之标注 0x2222 帧首。 */
 	return w == LINKCMD_INIT_BLOCK || w == LINKCMD_CONT_BLOCK
 	    || (sioBlock2222On() && w == LINKCMD_SEND_LINK_TYPE);
+}
+/* A6-R1 块首真字真槽路由门（默认0零回归；与 mobile/iOS 三端同名同值）。 */
+static bool sioBlockHeadRouteOn(void) {
+#if MGBAX_BLOCK_HEAD_ROUTE
+	const char* e = getenv(MGBAX_BLOCK_HEAD_ROUTE_ENV);
+	return (e && e[0] && e[0] != '0');
+#else
+	return false;
+#endif
 }
 /* 【ROOTHUNT2 V1 相位锁】只读 gLink.sendCmdIndex（sc，+0x16），绝不写索引。
  * gen8 9 拍帧：DoSend 在 sc∈[0,7] 写 data[sc]、sc==8 写真 checksum。
@@ -4469,6 +4483,35 @@ static void completeMultiTransfer(struct SioLink* sio, uint32_t remote, bool hav
 		if (GBAView8(gi->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= 4u) {
 			unsigned rcNat = GBAView8(gi->cpu, SIO_IW(0x03002AF4u) + 0x17u);
 			data[me == 0 ? 1 : 0] = sioIdxDeliver(sio, remote, rcNat);
+		}
+	}
+	/* 【A6-R1 块首真字真槽路由】st>=4 块期专用；只搬 network remote 里的真块首字，
+	 * 按随包 idxW 命中自然 rc 才投递 data[peer]，使 DoRecv 存进 gRecvCmds[i][0]。
+	 * 红线：锁存字必须来自 remote 且 !sioRemoteIsPredicted；不命中不填常量(miss 诚实缺字)。 */
+	if (haveRemote && sioBlockHeadRouteOn() && sio->core
+	    && sio->core->platform(sio->core) == mPLATFORM_GBA && !sio->sioRemoteIsPredicted) {
+		struct GBA* ga = (struct GBA*) sio->core->board;
+		if (ga && ga->cpu
+		    && GBAView8(ga->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN) {
+			uint16_t w = (uint16_t) remote;
+			unsigned rcNat = GBAView8(ga->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_RECVCMD_IX_OFF);
+			if (sioIsBlockWord(w)) {
+				sio->sioBlockHeadWord = w;
+				sio->sioBlockHeadIdx = (uint8_t) ((remote >> MGBAX_BLOCK_HEAD_IDX_SHIFT) & MGBAX_BLOCK_HEAD_IDX_MASK);
+				sio->sioBlockHeadPending = true;
+				if (landprobeOn()) {
+					SIO_LOG("[A6RH] cap w=%04X idx=%u rc=%u",
+					        (unsigned) w, (unsigned) sio->sioBlockHeadIdx, rcNat);
+				}
+			}
+			if (sio->sioBlockHeadPending && rcNat == sio->sioBlockHeadIdx) {
+				data[me == 0 ? 1 : 0] = sio->sioBlockHeadWord;
+				sio->sioBlockHeadPending = false;
+				if (landprobeOn()) {
+					SIO_LOG("[A6RH] hit w=%04X rc=%u -> gRecvCmds[i][0]",
+					        (unsigned) sio->sioBlockHeadWord, rcNat);
+				}
+			}
 		}
 	}
 	/* 【11-16 18:45 传输层校验和改写】gen8 的 DoRecv 在 sendCmdIndex==0 那一

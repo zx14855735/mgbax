@@ -59,6 +59,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let hsEarlyFrame = UserDefaults.standard.object(forKey: "mgbax.link.hs_early_frame") as? Bool
             ?? (hsEarlyFrameEnv.map { $0 != "0" } ?? false)
         mgbaMobileSetHsEarlyFrame(hsEarlyFrame)
+        // A6-R1 块首真字真槽路由门：默认关；只搬 network 真块首字按 idxW 命中 rc 投递
+        let blockHeadRouteEnv = getenv("MGBAX_BLOCK_HEAD_ROUTE").flatMap { String(cString: $0) }
+        let blockHeadRoute = UserDefaults.standard.object(forKey: "mgbax.link.block_head_route") as? Bool
+            ?? (blockHeadRouteEnv.map { $0 != "0" } ?? false)
+        mgbaMobileSetBlockHeadRoute(blockHeadRoute)
         let csForgeEnv = getenv("MGBAX_CS_FORGE").flatMap { String(cString: $0) }
         let csForge = UserDefaults.standard.object(forKey: "mgbax.link.cs_forge") as? Bool
             ?? (csForgeEnv.map { $0 != "0" } ?? true)
