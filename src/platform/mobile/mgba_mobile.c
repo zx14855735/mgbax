@@ -8303,6 +8303,12 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 		                NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_HANDSHAKE))) {
 			struct GBA* gbaAgg = (struct GBA*) emu->core->board;
 			unsigned scAgg = GBAView8(gbaAgg->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_SENDCMD_IX_OFF);
+			/* [LANDPROBE] P-ENTER：生产端帧聚合块进入证据（每 64 拍一条，与 PC 对称）。 */
+			if (landprobeOn() && ((emu->sioOk % 64u) == 0u)) {
+				MOBILE_LOGI("[LANDPROBE] side=host P-ENTER scAgg=%u cnt=%u push=%04X",
+				            (unsigned) scAgg, (unsigned) emu->sioTxFrameCount,
+				            (unsigned) pushWord);
+			}
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
 				emu->sioTxFrameWords[idxAgg] = (uint16_t) (pushWord & 0xFFFFu);
@@ -8336,6 +8342,14 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 					nf.frameNo = txNo;
 					nf.cycles0 = emu->sioStartCycle;
 					bool txOk = netLinkPushFrame(emu->link, GBA_SIO_MULTI, &nf);
+					/* [LANDPROBE] P-PUSH：生产端帧 push 结果（首次成功/失败各打点，与 PC 对称）。 */
+					if (landprobeOn()) {
+						static unsigned pPushN, pFailN;
+						if ((txOk && pPushN++ < 4) || (!txOk && pFailN++ < 4)) {
+							MOBILE_LOGI("[LANDPROBE] side=host P-PUSH frameNo=%u ok=%u",
+							            (unsigned) txNo, (unsigned) txOk);
+						}
+					}
 					if (txOk) {
 						emu->sioFrameTxSeq = txNo; /* 仅成功时推进 */
 					}

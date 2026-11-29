@@ -8093,6 +8093,14 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 		    && (GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN
 		        || (hsEarlyFrameOn() && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_HANDSHAKE))) {
 			unsigned scAgg = GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_SENDCMD_IX_OFF);
+			/* [LANDPROBE] P-ENTER：生产端帧聚合块进入证据（每 64 拍一条，避免刷屏）。
+			 * 判定为何从不 push：门进入否 / scAgg 是否 >8 被拒 / count 进展。 */
+			if (landprobeOn() && ((sio->sioOk % 64u) == 0u)) {
+				fprintf(stderr, "[LANDPROBE] side=host P-ENTER scAgg=%u cnt=%u st=%u push=%04X\n",
+				        (unsigned) scAgg, (unsigned) sio->sioTxFrameCount,
+				        (unsigned) GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF),
+				        (unsigned) pushWord);
+			}
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
 				sio->sioTxFrameWords[idxAgg] = (uint16_t) (pushWord & 0xFFFFu);
@@ -8126,6 +8134,14 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 					nf.frameNo = txNo;
 					nf.cycles0 = sio->sioStartCycle;
 					bool txOk = netLinkPushFrame(sio->link, GBA_SIO_MULTI, &nf);
+					/* [LANDPROBE] P-PUSH：生产端帧 push 结果（首次成功/失败各打点）。 */
+					if (landprobeOn()) {
+						static unsigned pPushN, pFailN;
+						if ((txOk && pPushN++ < 4) || (!txOk && pFailN++ < 4)) {
+							fprintf(stderr, "[LANDPROBE] side=host P-PUSH frameNo=%u ok=%u\n",
+							        (unsigned) txNo, (unsigned) txOk);
+						}
+					}
 					if (txOk) {
 						sio->sioFrameTxSeq = txNo; /* 仅成功时推进，失败留同号不产生空洞 */
 					}
