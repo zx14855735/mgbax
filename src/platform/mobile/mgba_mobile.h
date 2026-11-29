@@ -410,6 +410,8 @@ void mgbaMobileSetHsEarlyFrame(bool enabled);
 /* A6-R1 块首真字真槽路由门（默认关，true 开；iOS 须首个 linkPoll 前调）。
  * 与 PC env MGBAX_BLOCK_HEAD_ROUTE / Android debug.mgbax.link.block_head_route 同值。 */
 void mgbaMobileSetBlockHeadRoute(bool enabled);
+/* 帧聚合去重门（默认关，true 开；iOS 须首个 linkPoll 前调）。与 PC env / Android prop 同值。 */
+void mgbaMobileSetFrameDedupAgg(bool enabled);
 
 /* X10 打点诊断方案乙：观测链总门（默认关；iOS Swift / Android JNI 须在首个 SIO
  * linkPoll 前显式设置）。只驱动只读 [OBSCHAIN] 打点，不写游戏状态。 */

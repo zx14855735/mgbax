@@ -135,6 +135,8 @@ public func mgbaMobileSetLandprobeLog(_ enabled: Bool) {}
 public func mgbaMobileSetHsEarlyFrame(_ enabled: Bool) {}
 // A6-R1 块首真字真槽路由门 setter（mgba_mobile.h；默认关）
 public func mgbaMobileSetBlockHeadRoute(_ enabled: Bool) {}
+// 帧聚合去重门 setter（mgba_mobile.h；默认关）
+public func mgbaMobileSetFrameDedupAgg(_ enabled: Bool) {}
 // M1 seed 崩溃修复：state-rearm 守卫门 setter（mgba_mobile.h）
 public func mgbaMobileSetStateRearmGuard(_ enabled: Bool) {}
 // P0：LAG 写时拦截禁用门 setter（mgba_mobile.h；true=开拦截吞 LAG）

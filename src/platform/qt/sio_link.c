@@ -664,6 +664,15 @@ static bool hsEarlyFrameOn(void) {
 	return false;
 #endif
 }
+/* 帧聚合去重门（默认0零回归；三端同值）。 */
+static bool frameDedupAggOn(void) {
+#if MGBAX_FRAME_DEDUP_AGG
+	const char* e = getenv(MGBAX_FRAME_DEDUP_AGG_ENV);
+	return (e && e[0] && e[0] != '0');
+#else
+	return false;
+#endif
+}
 
 /* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印 [LANDPROBE]（默认0零回归）。 */
 static bool landprobeOn(void) {
@@ -878,6 +887,7 @@ struct SioLink {
 	bool sioFrameActive;         /* 是否正在伪重放一帧 */
 	uint16_t sioTxFrameWords[9]; /* 发包聚合：idxW 序 [0..8]，[8]=checksum */
 	uint8_t sioTxFrameCount;     /* 已聚合字数 0..9，满 9 发一帧 */
+	uint16_t sioTxFrameMask;     /* 帧聚合去重位掩码(门 MGBAX_FRAME_DEDUP_AGG)：9 bit 各 idxAgg 填过否 */
 	/* 候选A帧号（逐帧独立计数，与 sioIndex 每拍钟解耦；首帧=1）：
 	 * 发端每成功发一帧 txSeq+1；收端按 rxSeq+1 精确 take 对端帧。四计数双向独立。 */
 	uint16_t sioFrameTxSeq;
@@ -5956,7 +5966,16 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
 				sio->sioTxFrameWords[idxAgg] = (uint16_t) (sio->sioSelfSlot & 0xFFFFu);
-				++sio->sioTxFrameCount;
+				if (frameDedupAggOn()) {
+					/* 去重：只有该 idxAgg 首次填才计入，sc乱跳重复写同格不再虚高 count。 */
+					uint16_t bit = (uint16_t)(1u << idxAgg);
+					if (!(sio->sioTxFrameMask & bit)) {
+						sio->sioTxFrameMask |= bit;
+						++sio->sioTxFrameCount;
+					}
+				} else {
+					++sio->sioTxFrameCount;
+				}
 				if (sio->sioTxFrameCount >= 9u) {
 					struct NetCmdFrame nfTx;
 					memset(&nfTx, 0, sizeof(nfTx));
@@ -5969,7 +5988,7 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 							fprintf(stderr, "[NETFAIL] FRAME_WRAP side=slave txSeq=FFFF -> HALT\n");
 						}
 						sio->sioFrameActive = false;
-						sio->sioTxFrameCount = 0;
+						sio->sioTxFrameCount = 0; sio->sioTxFrameMask = 0;
 						return; /* 不推 seq=0（sioSlaveDoneEvent 为 void） */
 					}
 					uint16_t txNo = (uint16_t) (sio->sioFrameTxSeq + 1u);
@@ -5978,7 +5997,7 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 					if (netLinkPushFrame(sio->link, GBA_SIO_MULTI, &nfTx)) {
 						sio->sioFrameTxSeq = txNo;
 					}
-					sio->sioTxFrameCount = 0;
+					sio->sioTxFrameCount = 0; sio->sioTxFrameMask = 0;
 				}
 			}
 			if (sio->sioFrameBeat < MGBAX_FRAME_WORDS) {
@@ -8077,7 +8096,15 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
 				sio->sioTxFrameWords[idxAgg] = (uint16_t) (pushWord & 0xFFFFu);
-				++sio->sioTxFrameCount;
+				if (frameDedupAggOn()) {
+					uint16_t bit = (uint16_t)(1u << idxAgg);
+					if (!(sio->sioTxFrameMask & bit)) {
+						sio->sioTxFrameMask |= bit;
+						++sio->sioTxFrameCount;
+					}
+				} else {
+					++sio->sioTxFrameCount;
+				}
 				if (sio->sioTxFrameCount >= 9u) {
 					struct NetCmdFrame nf;
 					memset(&nf, 0, sizeof(nf));
@@ -8092,7 +8119,7 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 							fprintf(stderr, "[NETFAIL] FRAME_WRAP side=host txSeq=FFFF -> HALT\n");
 						}
 						sio->sioFrameActive = false;
-						sio->sioTxFrameCount = 0;
+						sio->sioTxFrameCount = 0; sio->sioTxFrameMask = 0;
 						return true; /* 不推 seq=0，干净停线（beginMultiTransfer 返回 bool） */
 					}
 					uint16_t txNo = (uint16_t) (sio->sioFrameTxSeq + 1u);
@@ -8102,7 +8129,7 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 					if (txOk) {
 						sio->sioFrameTxSeq = txNo; /* 仅成功时推进，失败留同号不产生空洞 */
 					}
-					sio->sioTxFrameCount = 0;
+					sio->sioTxFrameCount = 0; sio->sioTxFrameMask = 0;
 				}
 				sio->sioPushValue = local;
 				sio->sioPushIndex = pushLabel;

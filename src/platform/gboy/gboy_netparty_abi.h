@@ -101,6 +101,15 @@
 #ifndef MGBAX_BLOCK_HEAD_IDX_SHIFT
 #define MGBAX_BLOCK_HEAD_IDX_SHIFT 16u     /* 随包 idxW 槽号位移 (与 sioIdxDeliver 同) */
 #endif
+/* 帧聚合去重门（默认0零回归）：原 sioTxFrameCount 每拍++、sc乱跳时同格重复写致count虚高、
+ * 帧内容残缺。门开时改用 9-bit 位掩码判断 idxAgg 是否 9 格全填过（去重），帧满才发。
+ * 三端同名同值；灰区实验门、不进 CROSSED 裁决。 */
+#ifndef MGBAX_FRAME_DEDUP_AGG
+#define MGBAX_FRAME_DEDUP_AGG   0
+#endif
+#ifndef MGBAX_FRAME_DEDUP_AGG_ENV
+#define MGBAX_FRAME_DEDUP_AGG_ENV "MGBAX_FRAME_DEDUP_AGG"
+#endif
 
 #if (MGBAX_ROLLBACK_ENABLE != 0) && (MGBAX_ROLLBACK_ENABLE != 1)
 #error "MGBAX_ROLLBACK_ENABLE must be 0 or 1"

@@ -64,6 +64,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let blockHeadRoute = UserDefaults.standard.object(forKey: "mgbax.link.block_head_route") as? Bool
             ?? (blockHeadRouteEnv.map { $0 != "0" } ?? false)
         mgbaMobileSetBlockHeadRoute(blockHeadRoute)
+        // 帧聚合去重门：默认关；sc乱跳时按9-bit掩码去重，避免帧内容残缺
+        let frameDedupAggEnv = getenv("MGBAX_FRAME_DEDUP_AGG").flatMap { String(cString: $0) }
+        let frameDedupAgg = UserDefaults.standard.object(forKey: "mgbax.link.frame_dedup_agg") as? Bool
+            ?? (frameDedupAggEnv.map { $0 != "0" } ?? false)
+        mgbaMobileSetFrameDedupAgg(frameDedupAgg)
         let csForgeEnv = getenv("MGBAX_CS_FORGE").flatMap { String(cString: $0) }
         let csForge = UserDefaults.standard.object(forKey: "mgbax.link.cs_forge") as? Bool
             ?? (csForgeEnv.map { $0 != "0" } ?? true)

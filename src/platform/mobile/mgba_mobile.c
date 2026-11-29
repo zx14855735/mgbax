@@ -329,6 +329,26 @@ static bool hsEarlyFrameOn(void) {
 #endif
 }
 void mgbaMobileSetHsEarlyFrame(bool enabled) { s_hsEarlyFrame = enabled ? 1 : 0; }
+/* 帧聚合去重门（默认0零回归；三端同值，与 PC frameDedupAggOn 对称）。 */
+static int s_frameDedupAgg = -1;
+static bool frameDedupAggOn(void) {
+	if (s_frameDedupAgg < 0) {
+#if MGBAX_FRAME_DEDUP_AGG
+#ifdef __ANDROID__
+		char v[PROP_VALUE_MAX] = {0};
+		rhGetProp("debug.mgbax.link.frame_dedup_agg", v);
+		s_frameDedupAgg = (v[0] == '1') ? 1 : 0;
+#else
+		const char* e = getenv(MGBAX_FRAME_DEDUP_AGG_ENV);
+		s_frameDedupAgg = (e && e[0] && e[0] != '0') ? 1 : 0;
+#endif
+#else
+		s_frameDedupAgg = 0;
+#endif
+	}
+	return s_frameDedupAgg != 0;
+}
+void mgbaMobileSetFrameDedupAgg(bool enabled) { s_frameDedupAgg = enabled ? 1 : 0; }
 /* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印（默认0零回归；Android 经 debug prop）。 */
 /* iOS 控制面翻门入口（三端对称，与 mgbaMobileSetCmdFrameXchg 同构）。
  * 默认关：仅当 AppDelegate 读 UserDefaults/env 显式 =1 时调 true。 */
@@ -971,6 +991,7 @@ struct MgbaMobile {
 	bool sioFrameActive;         /* 是否正在伪重放一帧 */
 	uint16_t sioTxFrameWords[9]; /* 发包聚合：idxW 序 [0..8]，[8]=checksum */
 	uint8_t sioTxFrameCount;     /* 已聚合字数 0..9，满 9 发一帧 */
+	uint16_t sioTxFrameMask;     /* 帧聚合去重位掩码(门 MGBAX_FRAME_DEDUP_AGG)，与 PC 同构 */
 	/* 候选A帧号（逐帧独立计数，与 sioIndex 每拍钟解耦；首帧=1；与 PC 同名同值）。
 	 * 发端每成功发一帧 txSeq+1；收端按 rxSeq+1 精确 take 对端帧。四计数双向独立。 */
 	uint16_t sioFrameTxSeq;
@@ -7008,7 +7029,15 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
 				emu->sioTxFrameWords[idxAgg] = (uint16_t) (emu->sioSelfSlot & 0xFFFFu);
-				++emu->sioTxFrameCount;
+				if (frameDedupAggOn()) {
+					uint16_t bit = (uint16_t)(1u << idxAgg);
+					if (!(emu->sioTxFrameMask & bit)) {
+						emu->sioTxFrameMask |= bit;
+						++emu->sioTxFrameCount;
+					}
+				} else {
+					++emu->sioTxFrameCount;
+				}
 				if (emu->sioTxFrameCount >= 9u) {
 					struct NetCmdFrame nfTx;
 					memset(&nfTx, 0, sizeof(nfTx));
@@ -7021,7 +7050,7 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 							MOBILE_LOGI("[NETFAIL] FRAME_WRAP txSeq=FFFF -> HALT");
 						}
 						emu->sioFrameActive = false;
-						emu->sioTxFrameCount = 0;
+						emu->sioTxFrameCount = 0; emu->sioTxFrameMask = 0;
 						return; /* 不推 seq=0（sioSlaveDoneEvent 为 void） */
 					}
 					uint16_t txNo = (uint16_t) (emu->sioFrameTxSeq + 1u);
@@ -7030,7 +7059,7 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 					if (netLinkPushFrame(emu->link, GBA_SIO_MULTI, &nfTx)) {
 						emu->sioFrameTxSeq = txNo;
 					}
-					emu->sioTxFrameCount = 0;
+					emu->sioTxFrameCount = 0; emu->sioTxFrameMask = 0;
 				}
 			}
 			if (emu->sioFrameBeat < MGBAX_FRAME_WORDS) {
@@ -8265,7 +8294,15 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);
 				emu->sioTxFrameWords[idxAgg] = (uint16_t) (pushWord & 0xFFFFu);
-				++emu->sioTxFrameCount;
+				if (frameDedupAggOn()) {
+					uint16_t bit = (uint16_t)(1u << idxAgg);
+					if (!(emu->sioTxFrameMask & bit)) {
+						emu->sioTxFrameMask |= bit;
+						++emu->sioTxFrameCount;
+					}
+				} else {
+					++emu->sioTxFrameCount;
+				}
 				if (emu->sioTxFrameCount >= 9u) {
 					struct NetCmdFrame nf;
 					memset(&nf, 0, sizeof(nf));
@@ -8280,7 +8317,7 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 							MOBILE_LOGI("[NETFAIL] FRAME_WRAP txSeq=FFFF -> HALT");
 						}
 						emu->sioFrameActive = false;
-						emu->sioTxFrameCount = 0;
+						emu->sioTxFrameCount = 0; emu->sioTxFrameMask = 0;
 						return true; /* 不推 seq=0（beginMultiTransfer 返回 bool） */
 					}
 					uint16_t txNo = (uint16_t) (emu->sioFrameTxSeq + 1u);
@@ -8290,7 +8327,7 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 					if (txOk) {
 						emu->sioFrameTxSeq = txNo; /* 仅成功时推进 */
 					}
-					emu->sioTxFrameCount = 0;
+					emu->sioTxFrameCount = 0; emu->sioTxFrameMask = 0;
 				}
 				emu->sioPushValue = pushWord;
 				emu->sioPushIndex = emu->sioIndex;

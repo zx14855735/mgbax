@@ -2624,6 +2624,9 @@ def main():
     # A6-R1 块首真字真槽路由门（默认0；只搬真字，灰区不进裁决）
     setprop("debug.mgbax.link.block_head_route",
             "1" if env.get("MGBAX_BLOCK_HEAD_ROUTE", "0") == "1" else "0")
+    # 帧聚合去重门（默认0；sc乱跳时9-bit掩码去重，灰区不进裁决）
+    setprop("debug.mgbax.link.frame_dedup_agg",
+            "1" if env.get("MGBAX_FRAME_DEDUP_AGG", "0") == "1" else "0")
     # BF1：主机握手字真自回环门（默认关，显式 =1 才开；只搬运真字非造字）。
     setprop("debug.mgbax.link.sio_master_echo",
             "1" if env.get("MGBAX_SIO_MASTER_ECHO", "0") == "1" else "0")
