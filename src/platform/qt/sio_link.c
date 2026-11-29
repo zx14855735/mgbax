@@ -7381,7 +7381,7 @@ static void sioDoneEvent(struct mTiming* timing, void* user, uint32_t cyclesLate
 	if (cmdFrameXchgOn() && sio->core && sio->core->platform(sio->core) == mPLATFORM_GBA) {
 		struct GBA* gbaF = (struct GBA*) sio->core->board;
 		uint8_t stF = GBAView8(gbaF->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF);
-		if (stF >= SIO_LINK_STATE_CONN) {
+		if (stF >= SIO_LINK_STATE_CONN || (hsEarlyFrameOn() && stF >= SIO_LINK_STATE_HANDSHAKE)) {
 			/* 接新帧：取一帧 → 解到 beat 序影子 → 起点断言 recvCmdIndex==0 */
 			if (!sio->sioFrameActive) {
 				struct NetCmdFrame nf;
@@ -8028,7 +8028,8 @@ static bool beginMultiTransfer(struct SioLink* sio, struct GBASIODriver* driver)
 		 * tx[idxW]，满 9 后显式旋转成 beat 序（word[0]=tx[8] checksum,
 		 * word[k]=tx[k-1]）才发，漏旋即整体错一格。sidecar 高16 不进帧字。 */
 		if (cmdFrameXchgOn()
-		    && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN) {
+		    && (GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN
+		        || (hsEarlyFrameOn() && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_HANDSHAKE))) {
 			unsigned scAgg = GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_SENDCMD_IX_OFF);
 			if (scAgg <= 8u) {
 				unsigned idxAgg = (scAgg == 0u) ? 8u : (scAgg - 1u);

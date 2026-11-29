@@ -7585,7 +7585,7 @@ static void sioDoneEvent(struct mTiming* timing, void* user, uint32_t cyclesLate
 	if (cmdFrameXchgOn() && emu->core && emu->core->platform(emu->core) == mPLATFORM_GBA) {
 		struct GBA* gbaF = (struct GBA*) emu->core->board;
 		uint8_t stF = GBAView8(gbaF->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF);
-		if (stF >= MOBILE_LINK_STATE_CONN) {
+		if (stF >= MOBILE_LINK_STATE_CONN || (hsEarlyFrameOn() && stF >= MOBILE_LINK_STATE_HANDSHAKE)) {
 			if (!emu->sioFrameActive) {
 				struct NetCmdFrame nf;
 				uint16_t gotF = 0;
@@ -8201,8 +8201,10 @@ static bool beginMultiTransfer(struct MgbaMobile* emu, struct GBASIODriver* driv
 		/* 候选A修正版：门开且 state>=4 聚合 9 拍真字成帧（与 PC 逐字同构）。
 		 * idxW 序存 tx[idxW]，满 9 显式旋转成 beat 序，sidecar 高16 不进帧字。 */
 		if (cmdFrameXchgOn() && emu->core
-		    && GBAView8(((struct GBA*) emu->core->board)->cpu,
-		                NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN) {
+		    && (GBAView8(((struct GBA*) emu->core->board)->cpu,
+		                NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN
+		        || (hsEarlyFrameOn() && GBAView8(((struct GBA*) emu->core->board)->cpu,
+		                NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_HANDSHAKE))) {
 			struct GBA* gbaAgg = (struct GBA*) emu->core->board;
 			unsigned scAgg = GBAView8(gbaAgg->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_SENDCMD_IX_OFF);
 			if (scAgg <= 8u) {
