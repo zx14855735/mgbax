@@ -54,6 +54,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let landprobe = UserDefaults.standard.object(forKey: "mgbax.link.landprobe_log") as? Bool
             ?? (landprobeEnv.map { $0 != "0" } ?? false)
         mgbaMobileSetLandprobeLog(landprobe)
+        // 候选A握手期早帧交换实验门：默认关，须 cmd_frame_xchg 同开才生效
+        let hsEarlyFrameEnv = getenv("MGBAX_LINK_HS_EARLY_FRAME").flatMap { String(cString: $0) }
+        let hsEarlyFrame = UserDefaults.standard.object(forKey: "mgbax.link.hs_early_frame") as? Bool
+            ?? (hsEarlyFrameEnv.map { $0 != "0" } ?? false)
+        mgbaMobileSetHsEarlyFrame(hsEarlyFrame)
         let csForgeEnv = getenv("MGBAX_CS_FORGE").flatMap { String(cString: $0) }
         let csForge = UserDefaults.standard.object(forKey: "mgbax.link.cs_forge") as? Bool
             ?? (csForgeEnv.map { $0 != "0" } ?? true)

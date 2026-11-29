@@ -74,6 +74,16 @@
 #ifndef MGBAX_LANDPROBE_LOG_ENV
 #define MGBAX_LANDPROBE_LOG_ENV     "MGBAX_LANDPROBE_LOG"  /* env 覆盖名（三端同值） */
 #endif
+/* 候选A握手期早帧交换具名实验门（默认0零回归；用户"全做"方向）。
+ * 与 path B 原生 SIO / HSBYPASS 的握手期真字放行协同：仅在 cmd_frame_xchg(帧门)
+ * 与本门同开、且 st>=HANDSHAKE(2) 时允许帧接块提前激活；握手字(8FFF/B9A0)优先
+ * 保真，不与其并发注入(避免双时钟发散红线)。产物属灰区、不进 CROSSED 裁决。 */
+#ifndef MGBAX_LINK_HS_EARLY_FRAME
+#define MGBAX_LINK_HS_EARLY_FRAME   0
+#endif
+#ifndef MGBAX_LINK_HS_EARLY_FRAME_ENV
+#define MGBAX_LINK_HS_EARLY_FRAME_ENV "MGBAX_LINK_HS_EARLY_FRAME"  /* env 覆盖名（三端同值） */
+#endif
 
 #if (MGBAX_ROLLBACK_ENABLE != 0) && (MGBAX_ROLLBACK_ENABLE != 1)
 #error "MGBAX_ROLLBACK_ENABLE must be 0 or 1"

@@ -655,6 +655,16 @@ static bool cmdFrameXchgOn(void) {
 #endif
 }
 
+/* 候选A握手期早帧交换实验门（默认0零回归；与 cmd_frame_xchg 同开才生效）。 */
+static bool hsEarlyFrameOn(void) {
+#if MGBAX_LINK_HS_EARLY_FRAME
+	const char* e = getenv(MGBAX_LINK_HS_EARLY_FRAME_ENV);
+	return (e && e[0] && e[0] != '0');
+#else
+	return false;
+#endif
+}
+
 /* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印 [LANDPROBE]（默认0零回归）。 */
 static bool landprobeOn(void) {
 #if MGBAX_LANDPROBE_LOG
@@ -5852,7 +5862,8 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 	 * ②每拍 land 后刷新本端 sioSelfSlot 并做帧 push 聚合（从机不进 beginMultiTransfer）；
 	 * ③终点不依赖 sioIndex（帧号已用 sioFrameRxSeq/TxSeq 独立计数）。
 	 * 门=0 不进入，原 word 路径逐字节零回归。 */
-	if (cmdFrameXchgOn() && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN) {
+	if (cmdFrameXchgOn() && (GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_CONN
+	    || (hsEarlyFrameOn() && GBAView8(gba->cpu, SIO_IW(SIO_GLINK_STATE) + SIO_GLINK_STATE_OFF) >= SIO_LINK_STATE_HANDSHAKE))) {
 		if (!sio->sioFrameActive) {
 			struct NetCmdFrame nf;
 			uint16_t gotF = 0;

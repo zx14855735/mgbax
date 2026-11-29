@@ -299,6 +299,36 @@ static bool cmdFrameXchgOn(void) {
 /* iOS 控制面翻门入口（三端对称，与 mgbaMobileSetCmdFrameAlign 同构）。
  * 默认关：仅当 AppDelegate 读 UserDefaults/env 显式 =1 时调 true。 */
 void mgbaMobileSetCmdFrameXchg(bool enabled) { s_cmdFrameXchg = enabled ? 1 : 0; }
+
+/* 候选A握手期早帧交换实验门（默认0零回归；与 cmd_frame_xchg 同开才生效）。
+ * 与 mgbaMobileSetCmdFrameXchg 同构：PC getenv / Android prop / iOS setter。 */
+static int s_hsEarlyFrame = -1;
+static bool hsEarlyFrameOn(void) {
+#if MGBAX_LINK_HS_EARLY_FRAME
+	if (s_hsEarlyFrame >= 0) {
+		return s_hsEarlyFrame != 0;
+	}
+	{
+		const char* e = getenv(MGBAX_LINK_HS_EARLY_FRAME_ENV);
+		if (e && e[0] && e[0] != '0') {
+			return true;
+		}
+	}
+#ifdef __ANDROID__
+	{
+		char v[PROP_VALUE_MAX] = {0};
+		rhGetProp("debug.mgbax.link.hs_early_frame", v);
+		if (v[0] == '1') {
+			return true;
+		}
+	}
+#endif
+	return false;
+#else
+	return false;
+#endif
+}
+void mgbaMobileSetHsEarlyFrame(bool enabled) { s_hsEarlyFrame = enabled ? 1 : 0; }
 /* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印（默认0零回归；Android 经 debug prop）。 */
 /* iOS 控制面翻门入口（三端对称，与 mgbaMobileSetCmdFrameXchg 同构）。
  * 默认关：仅当 AppDelegate 读 UserDefaults/env 显式 =1 时调 true。 */
@@ -6874,7 +6904,8 @@ static void sioSlaveDoneEvent(struct mTiming* timing, void* user, uint32_t cycle
 	 * ①重挂 sioSlaveDone + armed；②每拍 land 后刷新 sioSelfSlot 并做帧 push 聚合
 	 * （从机不进 beginMultiTransfer）；③帧号用 sioFrameRxSeq/TxSeq 独立计数。
 	 * 门=0 不进入，原 word 路径逐字节零回归。 */
-	if (cmdFrameXchgOn() && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN) {
+	if (cmdFrameXchgOn() && (GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_CONN
+	    || (hsEarlyFrameOn() && GBAView8(gba->cpu, NAV_IW(MOBILE_GLINK_STATE) + MOBILE_GLINK_STATE_OFF) >= MOBILE_LINK_STATE_HANDSHAKE))) {
 		if (!emu->sioFrameActive) {
 			struct NetCmdFrame nf;
 			uint16_t gotF = 0;

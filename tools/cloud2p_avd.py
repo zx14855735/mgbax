@@ -2618,6 +2618,9 @@ def main():
     # 候选A写径打点门（默认0，跑[LANDPROBE]时 --env=1 开启）
     setprop("debug.mgbax.link.landprobe_log",
             "1" if env.get("MGBAX_LANDPROBE_LOG", "0") == "1" else "0")
+    # 候选A握手期早帧交换实验门（默认0；须 CMD_FRAME_XCHG=1 同开；灰区不进裁决）
+    setprop("debug.mgbax.link.hs_early_frame",
+            "1" if env.get("MGBAX_LINK_HS_EARLY_FRAME", "0") == "1" else "0")
     # BF1：主机握手字真自回环门（默认关，显式 =1 才开；只搬运真字非造字）。
     setprop("debug.mgbax.link.sio_master_echo",
             "1" if env.get("MGBAX_SIO_MASTER_ECHO", "0") == "1" else "0")
