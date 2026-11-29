@@ -48,6 +48,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let cmdFrameXchg = UserDefaults.standard.object(forKey: "mgbax.link.cmd_frame_xchg") as? Bool
             ?? (cmdFrameXchgEnv.map { $0 != "0" } ?? false)
         mgbaMobileSetCmdFrameXchg(cmdFrameXchg)
+        // 候选A写径打点门：LANDPROBE_LOG 默认关，显式 env=1 或 UserDefaults true 开启
+        // （与 PC MGBAX_LANDPROBE_LOG / Android debug.mgbax.link.landprobe_log 同值）。
+        let landprobeEnv = getenv("MGBAX_LANDPROBE_LOG").flatMap { String(cString: $0) }
+        let landprobe = UserDefaults.standard.object(forKey: "mgbax.link.landprobe_log") as? Bool
+            ?? (landprobeEnv.map { $0 != "0" } ?? false)
+        mgbaMobileSetLandprobeLog(landprobe)
         let csForgeEnv = getenv("MGBAX_CS_FORGE").flatMap { String(cString: $0) }
         let csForge = UserDefaults.standard.object(forKey: "mgbax.link.cs_forge") as? Bool
             ?? (csForgeEnv.map { $0 != "0" } ?? true)

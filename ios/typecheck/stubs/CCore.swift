@@ -129,6 +129,8 @@ public func mgbaMobileSetCmdFrameAlign(_ enabled: Bool) {}
 public func mgbaMobileSetCsForge(_ enabled: Bool) {}
 // 候选A总门：CMD_FRAME_XCHG 翻门 setter（mgba_mobile.h；默认关，iOS 唯一运行时开门通道）
 public func mgbaMobileSetCmdFrameXchg(_ enabled: Bool) {}
+// 候选A打点门：LANDPROBE_LOG 翻门 setter（mgba_mobile.h；默认关）
+public func mgbaMobileSetLandprobeLog(_ enabled: Bool) {}
 // M1 seed 崩溃修复：state-rearm 守卫门 setter（mgba_mobile.h）
 public func mgbaMobileSetStateRearmGuard(_ enabled: Bool) {}
 // P0：LAG 写时拦截禁用门 setter（mgba_mobile.h；true=开拦截吞 LAG）

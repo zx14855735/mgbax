@@ -300,8 +300,14 @@ static bool cmdFrameXchgOn(void) {
  * 默认关：仅当 AppDelegate 读 UserDefaults/env 显式 =1 时调 true。 */
 void mgbaMobileSetCmdFrameXchg(bool enabled) { s_cmdFrameXchg = enabled ? 1 : 0; }
 /* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印（默认0零回归；Android 经 debug prop）。 */
+/* iOS 控制面翻门入口（三端对称，与 mgbaMobileSetCmdFrameXchg 同构）。
+ * 默认关：仅当 AppDelegate 读 UserDefaults/env 显式 =1 时调 true。 */
+static int s_landprobeLog = -1;  /* -1=未设回退 env/prop；0/1=setter 显式覆盖 */
 static bool landprobeOn(void) {
 #if MGBAX_LANDPROBE_LOG
+	if (s_landprobeLog >= 0) {
+		return s_landprobeLog != 0;
+	}
 	{
 		const char* e = getenv(MGBAX_LANDPROBE_LOG_ENV);
 		if (e && e[0] && e[0] != '0') {
@@ -322,6 +328,7 @@ static bool landprobeOn(void) {
 	return false;
 #endif
 }
+void mgbaMobileSetLandprobeLog(bool enabled) { s_landprobeLog = enabled ? 1 : 0; }
 /* 候选A修正版：接帧分支早于 gbaLinkDevices 定义(:7839)，补前置声明（签名同）。 */
 static int gbaLinkDevices(struct GBASIODriver* driver);
 
