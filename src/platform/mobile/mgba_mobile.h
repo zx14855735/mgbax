@@ -398,6 +398,9 @@ void mgbaMobileSetPathBNativeSio(bool enabled);
 /* 候选A修正版：CMD_FRAMEALIGN/CS_FORGE 翻门（默认开，false 关；须首个 linkPoll 前调）。 */
 void mgbaMobileSetCmdFrameAlign(bool enabled);
 void mgbaMobileSetCsForge(bool enabled);
+/* 候选A修正版：CMD_FRAME_XCHG 翻门（默认关，true 开；iOS 须在首个 linkPoll 前调）。
+ * 与 PC env MGBAX_CMD_FRAME_XCHG / Android debug.mgbax.link.cmd_frame_xchg 同值。 */
+void mgbaMobileSetCmdFrameXchg(bool enabled);
 
 /* X10 打点诊断方案乙：观测链总门（默认关；iOS Swift / Android JNI 须在首个 SIO
  * linkPoll 前显式设置）。只驱动只读 [OBSCHAIN] 打点，不写游戏状态。 */

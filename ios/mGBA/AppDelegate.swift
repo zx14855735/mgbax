@@ -41,6 +41,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let cmdFrameAlign = UserDefaults.standard.object(forKey: "mgbax.link.cmd_framealign") as? Bool
             ?? (cmdFrameAlignEnv.map { $0 != "0" } ?? true)
         mgbaMobileSetCmdFrameAlign(cmdFrameAlign)
+        // 候选A总门：CMD_FRAME_XCHG 默认关，仅显式 env=1 或 UserDefaults true 开启
+        // （与 PC MGBAX_CMD_FRAME_XCHG / Android debug.mgbax.link.cmd_frame_xchg 同值；
+        //  iOS App 不传 env、无 prop，此 setter 是 iOS 唯一运行时开门通道）。
+        let cmdFrameXchgEnv = getenv("MGBAX_CMD_FRAME_XCHG").flatMap { String(cString: $0) }
+        let cmdFrameXchg = UserDefaults.standard.object(forKey: "mgbax.link.cmd_frame_xchg") as? Bool
+            ?? (cmdFrameXchgEnv.map { $0 != "0" } ?? false)
+        mgbaMobileSetCmdFrameXchg(cmdFrameXchg)
         let csForgeEnv = getenv("MGBAX_CS_FORGE").flatMap { String(cString: $0) }
         let csForge = UserDefaults.standard.object(forKey: "mgbax.link.cs_forge") as? Bool
             ?? (csForgeEnv.map { $0 != "0" } ?? true)

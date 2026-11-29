@@ -264,9 +264,15 @@ static inline uint32_t navCb2Ptr(void) {
 #include "platform/gboy/gboy_netparty_abi.h"
 
 /* 候选A修正版门读取：与 link_net.c:cmdFrameXchgOn / PC sio_link.c 逐字同构
- * （三端同名同值）。默认 0；#if 包裹下默认恒 false，env 需 -D 重编开启。 */
+ * （三端同名同值）。默认 0；#if 包裹下默认恒 false，env 需 -D 重编开启。
+ * iOS：App 不传 env、无 Android rhGetProp ⇒ 经 mgbaMobileSetCmdFrameXchg()
+ * setter 开门（与 mgbaMobileSetCmdFrameAlign 同构，补三端对称缺口）。 */
+static int s_cmdFrameXchg = -1;  /* -1=未设，回退 env/prop；0/1=setter 显式覆盖 */
 static bool cmdFrameXchgOn(void) {
 #if MGBAX_CMD_FRAME_XCHG
+	if (s_cmdFrameXchg >= 0) {
+		return s_cmdFrameXchg != 0;
+	}
 	{
 		const char* e = getenv(MGBAX_CMD_FRAME_XCHG_ENV);
 		if (e && e[0] && e[0] != '0') {
@@ -290,6 +296,9 @@ static bool cmdFrameXchgOn(void) {
 	return false;
 #endif
 }
+/* iOS 控制面翻门入口（三端对称，与 mgbaMobileSetCmdFrameAlign 同构）。
+ * 默认关：仅当 AppDelegate 读 UserDefaults/env 显式 =1 时调 true。 */
+void mgbaMobileSetCmdFrameXchg(bool enabled) { s_cmdFrameXchg = enabled ? 1 : 0; }
 /* 候选A写径打点门：MGBAX_LANDPROBE_LOG=1 才打印（默认0零回归；Android 经 debug prop）。 */
 static bool landprobeOn(void) {
 #if MGBAX_LANDPROBE_LOG
