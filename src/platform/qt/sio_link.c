@@ -284,7 +284,7 @@ static bool obsChainOn(void) {
 /* ROOTHUNT2 TRISYNC 裸 hex 收口宏（三端对称，禁裸字面量） */
 #define SIO_LINKTYPE_MULTI        0x2255u   /* LINKTYPE_MULTI (4P) */
 #define SIO_LINK_STAT_QUEUE_FULL  0x00004000u /* LINK_STAT_ERROR_QUEUE_FULL */
-#define SIO_GLINK_RECVQ_CNT_OFF   0x0FBDu   /* gLink.recvQueue.count 偏移（link.h struct 布局） */
+#define SIO_GLINK_RECVQ_CNT_OFF   0x065Du   /* gLink.recvQueue.count: gen8 link.h struct Link recvQueue@0x33c + RecvQueue.u16 data[8][50]=0x320 + pos1 = 0x65d */
 #define SIO_GLINK_HWERR_OFF       0x10u     /* gLink.hardwareError 偏移 */
 #define SIO_GLINK_BADCKSUM_OFF    0x11u     /* gLink.badChecksum 偏移 */
 #define SIO_GLINK_QUEUEFULL_OFF   0x12u     /* gLink.queueFull 偏移 */
